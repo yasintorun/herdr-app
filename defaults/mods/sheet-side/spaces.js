@@ -4,8 +4,18 @@
 // switch, right-click for its menu, drag to reorder.
 
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
+
+// A small user-defined, arbitrarily nested grouping of projects (e.g. "Impark",
+// "Me / Apps", "Me / Socials", "External"), independent of which machine a
+// project runs on. Lives entirely in shared state: no core/protocol change.
+const GROUPS_KEY = "project.groups"; // { [spaceId]: groupId }
+const TREE_KEY = "project.group_tree"; // [{ id, name, parent: groupId | null }]
+const groupTree = () => shared(TREE_KEY) ?? [];
+const groupAssignments = () => shared(GROUPS_KEY) ?? {};
+const childGroups = (tree, parent) => tree.filter((g) => (g.parent ?? null) === (parent ?? null));
+const makeGroupId = () => `grp${Math.random().toString(36).slice(2, 10)}`;
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -129,6 +139,10 @@ export class SpaceList {
       for (const state of Object.values(this.reconnecting)) state.busy = false;
     } catch { this.reconnecting = {}; }
     try { this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]")); } catch { this.folded = new Set(); }
+    try { this.groupsFolded = new Set(JSON.parse(localStorage.getItem("project.groups.folded") ?? "[]")); } catch { this.groupsFolded = new Set(); }
+    this.addingGroupUnder = null; // a group id, or "" for the top level, while typing a new group's name
+    this.groupInput = null;
+    this.groupFocus = null;
     if (checking()) return;
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => { if (window()?.visible) this.refreshMachines(cx); });
@@ -353,6 +367,97 @@ export class SpaceList {
     openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: w.id } });
   }
 
+  groupMenu(g) {
+    openOverlay({ mod: "sheet-side", kind: "popup", width: 200, height: 100, props: { menu: "group", group: g.id } });
+  }
+
+  // Starts (or, called again with the same target, keeps) the inline "name
+  // this group" row. `under`: a group id, or "" for a new top-level group.
+  beginNewGroup(under, cx) {
+    this.addingGroupUnder = under;
+    if (!this.groupInput) {
+      this.groupInput = InputState.new({ placeholder: "Group name" });
+      this.groupInput.on("submit", (_e, cx) => this.commitNewGroup(cx));
+    } else {
+      this.groupInput.set_value("");
+    }
+    this.groupFocus ??= cx.focus_handle();
+    cx.timer.after(50, () => this.groupInput?.focus());
+    cx.notify();
+  }
+
+  commitNewGroup(cx) {
+    const name = (this.groupInput?.value() ?? "").trim();
+    const under = this.addingGroupUnder;
+    this.addingGroupUnder = null;
+    if (name) setShared(TREE_KEY, [...groupTree(), { id: makeGroupId(), name, parent: under || null }]);
+    cx.notify();
+  }
+
+  cancelNewGroup(cx) {
+    this.addingGroupUnder = null;
+    cx.notify();
+  }
+
+  toggleGroupFold(id, cx) {
+    this.groupsFolded.has(id) ? this.groupsFolded.delete(id) : this.groupsFolded.add(id);
+    this.save("project.groups.folded", [...this.groupsFolded]);
+    cx.notify();
+  }
+
+  newGroupRow(t, depth) {
+    return h_flex().id("group-new").flex_none().pl(8 + depth * 14).pr(8).h(28).items_center().gap(6)
+      .track_focus(this.groupFocus)
+      .on_key_down((e, cx) => { if (e.key === "escape") this.cancelNewGroup(cx); })
+      .child(Input.new(this.groupInput).flex_1().h(24).px(7).rounded(5).text_size(12)
+        .border_1().border_color(t.accent).bg(t.background).text_color(t.foreground))
+      .child(div().id("group-new-cancel").flex_none().text_size(11).text_color(t.dim).cursor_pointer()
+        .hover(s => s.text_color(t.foreground)).on_click((_e, cx) => this.cancelNewGroup(cx)).child("Cancel"));
+  }
+
+  // `rows` (one machine's, already ordered/worktree-nested) arranged under the
+  // user's own nested groups; ungrouped rows keep today's flat look at the end.
+  // Returns the rendered children and where the active row landed among them.
+  withGroups(rows, t, draw) {
+    const tree = groupTree();
+    const assigned = groupAssignments();
+    const validIds = new Set(tree.map((g) => g.id));
+    const byGroup = new Map();
+    const ungrouped = [];
+    for (const r of rows) {
+      const gid = assigned[r.w.id];
+      if (gid && validIds.has(gid)) (byGroup.get(gid) ?? byGroup.set(gid, []).get(gid)).push(r);
+      else ungrouped.push(r);
+    }
+    const out = [];
+    let activeIndex = -1;
+    const note = (r) => { if (r.w.active) activeIndex = out.length - 1; };
+    const renderGroup = (g, depth) => {
+      const folded = this.groupsFolded.has(g.id);
+      const kids = childGroups(tree, g.id);
+      const members = byGroup.get(g.id) ?? [];
+      out.push(h_flex().id(`group-${g.id}`).h(26).flex_none().pl(8 + depth * 14).pr(8).gap(6).items_center().rounded(6)
+        .text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => this.toggleGroupFold(g.id, cx))
+        .on_mouse_down("right", () => this.groupMenu(g))
+        .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(10).flex_none())
+        .child(div().flex_1().truncate().child(g.name))
+        .when(!members.length && !kids.length && this.addingGroupUnder !== g.id, (el) => el.child(div().flex_none().child("empty"))));
+      if (folded) return;
+      for (const k of kids) renderGroup(k, depth + 1);
+      for (const r of members) { out.push(this.indented(draw(r), depth + 1)); note(r); }
+      if (this.addingGroupUnder === g.id) out.push(this.newGroupRow(t, depth + 1));
+    };
+    for (const g of childGroups(tree, null)) renderGroup(g, 0);
+    if (this.addingGroupUnder === "") out.push(this.newGroupRow(t, 0));
+    for (const r of ungrouped) { out.push(draw(r)); note(r); }
+    return { items: out, activeIndex };
+  }
+
+  indented(el, depth) {
+    return div().flex_none().pl(depth * 14).child(el);
+  }
+
   orderingDue(now, ms) {
     return this.ordering && now - this.ordering.at >= 1000
       && this.ordering.machines.every(name => ms.some(m => m.name === name && m.layout === "ready"));
@@ -428,8 +533,13 @@ export class SpaceList {
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
-      this.activeAt = rows.findIndex(r => r.w.active);
-      return rows.map(draw);
+      if (collapsed) {
+        this.activeAt = rows.findIndex(r => r.w.active);
+        return rows.map(draw);
+      }
+      const { items, activeIndex } = this.withGroups(rows, t, draw);
+      this.activeAt = activeIndex;
+      return items;
     }
     const machineNames = [null, ...remote];
     return machineNames.flatMap((m) => {
@@ -486,8 +596,10 @@ export class SpaceList {
             .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
-      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
-      const first = folded ? -1 : mine.findIndex(r => r.w.active);
+      const grouped = !collapsed && mine.length ? this.withGroups(mine, t, draw) : null;
+      const body = folded ? [] : grouped ? grouped.items : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)];
+      const items = [cell(head), ...guidance, ...body];
+      const first = folded ? -1 : grouped ? grouped.activeIndex : mine.findIndex(r => r.w.active);
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
       before += items.length;
       return items;

@@ -5,7 +5,18 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, shared, setShared } from "herdr";
+
+// Same keys the sidebar (defaults/mods/spaces/main.js) uses for its nested
+// project groups: a tiny shared tree, no core/protocol involvement.
+const GROUPS_KEY = "project.groups";
+const TREE_KEY = "project.group_tree";
+function groupPath(tree, id) {
+  const names = [];
+  let cur = tree.find((g) => g.id === id);
+  while (cur) { names.unshift(cur.name); cur = tree.find((g) => g.id === cur.parent); }
+  return names.join(" / ");
+}
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -61,13 +72,20 @@ function items(p, git) {
         ["New tab", "tab.new", { space: tg.space }],
         ["Close", "tab.close", { id: tg.id }],
       ];
-    case "space":
+    case "space": {
+      const tree = shared(TREE_KEY) ?? [];
+      const inGroup = (shared(GROUPS_KEY) ?? {})[tg.id];
       return [
         ["Rename", "space.rename", { id: tg.id }],
         ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
         ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
+        ...tree.map((g) => [`Move to ${groupPath(tree, g.id)}`, "group.move", { id: tg.id, group: g.id }]),
+        ...(inGroup ? [["Remove from group", "group.move", { id: tg.id, group: null }]] : []),
         ["Close", "space.close", { id: tg.id }],
       ];
+    }
+    case "group":
+      return [["Delete group", "group.delete", { id: tg.id }]];
     default:
       return [
         ["New project", "space.new", {}],
@@ -161,7 +179,20 @@ export default class Menu extends View {
     if (!it) return;
     closeOverlay(props()?.overlay);
     if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
-    else run(it[1], it[2]);
+    else if (it[1] === "group.move") {
+      const groups = { ...(shared(GROUPS_KEY) ?? {}) };
+      if (it[2].group) groups[it[2].id] = it[2].group;
+      else delete groups[it[2].id];
+      setShared(GROUPS_KEY, groups);
+    } else if (it[1] === "group.delete") {
+      const tree = shared(TREE_KEY) ?? [];
+      const dead = it[2].id;
+      const parent = tree.find((g) => g.id === dead)?.parent ?? null;
+      setShared(TREE_KEY, tree.filter((g) => g.id !== dead).map((g) => (g.parent === dead ? { ...g, parent } : g)));
+      const groups = { ...(shared(GROUPS_KEY) ?? {}) };
+      for (const [id, gid] of Object.entries(groups)) if (gid === dead) delete groups[id];
+      setShared(GROUPS_KEY, groups);
+    } else run(it[1], it[2]);
   }
 
   render(cx) {

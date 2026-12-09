@@ -3,6 +3,17 @@ import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
+// Same keys the sidebar (./spaces.js) uses for its nested project groups: a
+// tiny shared tree, no core/protocol involvement.
+const GROUPS_KEY = "project.groups";
+const TREE_KEY = "project.group_tree";
+function groupPath(tree, id) {
+  const names = [];
+  let cur = tree.find((g) => g.id === id);
+  while (cur) { names.unshift(cur.name); cur = tree.find((g) => g.id === cur.parent); }
+  return names.join(" / ");
+}
+
 export function formatShortcut(keys, mac) {
   const labels = mac
     ? { control: "⌃", alt: "⌥", shift: "⇧", platform: "⌘", function: "Fn" }
@@ -61,6 +72,7 @@ export class SidebarMenu {
     this.colors = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
+    if (options.menu === "group") return;
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
@@ -121,13 +133,37 @@ export class SidebarMenu {
         ...(action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }),
         props: { space: id, action } });
     } });
+    const tree = shared(TREE_KEY) ?? [];
+    const inGroup = (shared(GROUPS_KEY) ?? {})[id];
+    const moveTo = (label, group) => ({ label, icon: "folder", action: () => {
+      closeOverlay(props().overlay);
+      const groups = { ...(shared(GROUPS_KEY) ?? {}) };
+      if (group) groups[id] = group;
+      else delete groups[id];
+      setShared(GROUPS_KEY, groups);
+    } });
     return [
       command("Rename", "square-pen", "space.rename"),
       ...(this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
       ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
+      ...tree.map((g) => moveTo(`Move to ${groupPath(tree, g.id)}`, g.id)),
+      ...(inGroup ? [moveTo("Remove from group", null)] : []),
       { ...command("Close", "x", "space.close"), separated: true },
     ];
+  }
+
+  groupItems() {
+    const { group: id } = this.options;
+    return [{ label: "Delete group", icon: "x", action: () => {
+      closeOverlay(props().overlay);
+      const tree = shared(TREE_KEY) ?? [];
+      const parent = tree.find((g) => g.id === id)?.parent ?? null;
+      setShared(TREE_KEY, tree.filter((g) => g.id !== id).map((g) => (g.parent === id ? { ...g, parent } : g)));
+      const groups = { ...(shared(GROUPS_KEY) ?? {}) };
+      for (const [sid, gid] of Object.entries(groups)) if (gid === id) delete groups[sid];
+      setShared(GROUPS_KEY, groups);
+    } }];
   }
 
   chooseColor(token) {
@@ -137,7 +173,7 @@ export class SidebarMenu {
   }
 
   render(t) {
-    const menu = this.options.menu === "space" ? this.spaceItems() : this.machines();
+    const menu = this.options.menu === "space" ? this.spaceItems() : this.options.menu === "group" ? this.groupItems() : this.machines();
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
