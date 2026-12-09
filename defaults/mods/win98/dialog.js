@@ -769,11 +769,11 @@ export default class Dialog {
   renderNetwork(u) {
     const items = [
       { label: "Entire Network", icon: "network", act: null },
-      { label: "This computer", icon: "computer", act: { dialog: { kind: "prompt", title: "New Space", text: "Type a name for the new space:", icon: "folder", command: { name: "space.new", args: { machine: "" } } } } },
+      { label: "This computer", icon: "computer", act: { dialog: { kind: "prompt", title: "New Project", text: "Type a name for the new project:", icon: "folder", command: { name: "space.new", args: { machine: "" } } } } },
       ...this.machines.map((m) => ({
         label: m.name,
         icon: "computer",
-        act: { dialog: { kind: "prompt", title: `New Space on ${m.name}`, text: `Type a name for the new space on ${m.name}:`, icon: "netdrive", command: { name: "space.new", args: { machine: m.name } } } },
+        act: { dialog: { kind: "prompt", title: `New Project on ${m.name}`, text: `Type a name for the new project on ${m.name}:`, icon: "netdrive", command: { name: "space.new", args: { machine: m.name } } } },
       })),
     ];
     return this.explorer(u, items, `${items.length} object(s)`);

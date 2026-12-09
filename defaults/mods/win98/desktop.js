@@ -133,7 +133,7 @@ export default class Desktop {
             {
               label: "Ne&w",
               sub: [
-                { label: "&Space...", icon: "folder", act: { dialog: { kind: "prompt", title: "New Space", text: "Type a name for the new space:", icon: "folder", machines: true, command: { name: "space.new", args: {} } } } },
+                { label: "&Project...", icon: "folder", act: { dialog: { kind: "prompt", title: "New Project", text: "Type a name for the new project:", icon: "folder", machines: true, command: { name: "space.new", args: {} } } } },
                 { label: "&Tab...", icon: "dos", act: { dialog: { kind: "prompt", title: "New Tab", text: "Type a name for the new tab:", icon: "dos", command: { name: "tab.new", args: {} } } } },
               ],
             },
