@@ -33,6 +33,26 @@ test repos) without manual per-project setup.
   machine's installed herdr-app/herdr-core via `HC_SESSION=herdim` (core)
   and `HERDR_APP_HOME=~/.config/herdim-app` (app), touching neither the
   installed app's `~/.config/herdr-app` nor its default core session.
+- **Nested project groups** (shared-state tree + a header fold/create/move/
+  delete UI), ported into **`defaults/mods/sheet-side/{spaces,main,menus}.js`**
+  — the mod the default `main` layout's sidebar actually renders (confirmed
+  via `defaults/layouts/main.json`'s `"mod": "sheet-side"`). The sidebar's
+  code exists in two parallel implementations: `defaults/mods/spaces/main.js`
+  (a separate, mostly-unused `View`, only reachable through some legacy
+  Rust-side default layouts in `src/layout.rs`/`src/layout_sync.rs`) and
+  `defaults/mods/sheet-side/spaces.js`'s `SpaceList` (a plain class driven by
+  `sheet-side/main.js`, used by the actual `main.json` layout). The groups
+  feature was first built and verified only in `spaces/main.js` and never
+  showed up on screen — several rebuilds were wrongly blamed on a stale
+  build/embed cache before this was found. Ported the same logic (shared
+  `project.groups`/`project.group_tree` keys, `withGroups()`, inline
+  `InputState` naming row, fold state) into `sheet-side/spaces.js`, added the
+  header button in `sheet-side/main.js`, and added matching "Move to
+  group"/"Remove from group"/"Delete group" entries to `sheet-side/menus.js`'s
+  `SidebarMenu` (its own menu system, separate from the generic `menu` mod
+  used by `spaces/main.js`'s right-click). Kept both implementations in sync
+  so the groups feature also works if a layout ever switches back to
+  `spaces/main.js`.
 
 ## Planned
 
