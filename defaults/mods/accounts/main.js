@@ -5,11 +5,28 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { closeOverlay, theme, props, appHome, home, readTextFile, writeTextFile, accountSecretSet, accountSecretDelete, shared, setShared } from "herdr";
+import { closeOverlay, theme, props, appHome, home, readTextFile, writeTextFile, exec, accountSecretSet, accountSecretGet, accountSecretDelete, shared, setShared } from "herdr";
 
 const FILE = () => `${appHome()}/accounts.json`;
 export const secretKey = (id) => `claude:${id}`;
 const makeId = () => `acc${Math.random().toString(36).slice(2, 10)}`;
+
+// CLAUDE_CODE_OAUTH_TOKEN makes the claude CLI use this one token for the
+// single command, instead of the machine's own stored login - documented at
+// https://code.claude.com/docs/en/authentication.md. `claude auth status`
+// has no usage-percent field (that's only in the interactive /usage), but it
+// does give the email/plan for whichever account the token belongs to.
+async function fetchAccountInfo(token) {
+  try {
+    const escaped = token.replace(/'/g, "''");
+    const r = await exec("powershell.exe", ["-NoProfile", "-Command",
+      `$env:CLAUDE_CODE_OAUTH_TOKEN = '${escaped}'; claude auth status --json`], { timeout: 20_000 });
+    if (r.code !== 0) return null;
+    const status = JSON.parse(r.stdout);
+    if (!status?.loggedIn) return null;
+    return { email: status.email ?? null, plan: status.planTier ?? status.subscriptionType ?? null };
+  } catch { return null; }
+}
 
 export async function readAccounts() {
   const raw = await readTextFile(FILE());
@@ -71,6 +88,22 @@ export default class Accounts extends View {
       this.accounts = extra;
       this.loading = false;
       cx.notify();
+
+      // Accounts added before email/plan fetching existed: backfill once.
+      const missing = extra.filter((a) => a.email === undefined);
+      if (!missing.length) return;
+      const updated = [...extra];
+      for (const a of missing) {
+        try {
+          const token = await accountSecretGet(secretKey(a.id));
+          const info = token ? await fetchAccountInfo(token) : null;
+          const i = updated.findIndex((u) => u.id === a.id);
+          updated[i] = { ...updated[i], email: info?.email ?? null, plan: info?.plan ?? null };
+        } catch {}
+      }
+      this.accounts = updated;
+      await writeAccounts(updated);
+      cx.notify();
     });
   }
 
@@ -106,7 +139,8 @@ export default class Accounts extends View {
       try {
         const id = makeId();
         await accountSecretSet(secretKey(id), token);
-        const accounts = [...this.accounts, { id, provider: "claude", label }];
+        const info = await fetchAccountInfo(token);
+        const accounts = [...this.accounts, { id, provider: "claude", label, email: info?.email ?? null, plan: info?.plan ?? null }];
         await writeAccounts(accounts);
         this.accounts = accounts;
         this.adding = false;
@@ -139,14 +173,16 @@ export default class Accounts extends View {
   }
 
   row(a, t) {
-    return h_flex().id(`account-${a.id}`).h(32).gap(8).items_center().rounded(7).px(6)
+    return v_flex().id(`account-${a.id}`).gap(2).rounded(7).px(6).py(4)
       .hover((s) => s.bg(t.hover))
-      .child(svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().text_color(t.dim))
-      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(a.label))
-      .child(div().flex_none().text_size(11).text_color(t.dim).child("Claude"))
-      .child(div().id(`account-remove-${a.id}`).flex_none().text_color(t.dim).cursor_pointer()
-        .hover((s) => s.text_color(t.blocked)).on_click((_e, cx) => this.remove(a.id, cx))
-        .child(svg("mods/workspace-chrome/x.svg").size(11)));
+      .child(h_flex().gap(8).items_center()
+        .child(svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().text_color(t.dim))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(a.label))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(a.plan || "Claude"))
+        .child(div().id(`account-remove-${a.id}`).flex_none().text_color(t.dim).cursor_pointer()
+          .hover((s) => s.text_color(t.blocked)).on_click((_e, cx) => this.remove(a.id, cx))
+          .child(svg("mods/workspace-chrome/x.svg").size(11))))
+      .when(Boolean(a.email), (el) => el.child(div().pl(21).truncate().text_size(11).text_color(t.dim).child(a.email)));
   }
 
   defaultRow(t) {
