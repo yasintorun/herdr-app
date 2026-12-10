@@ -16,6 +16,12 @@ const groupTree = () => shared(TREE_KEY) ?? [];
 const groupAssignments = () => shared(GROUPS_KEY) ?? {};
 const childGroups = (tree, parent) => tree.filter((g) => (g.parent ?? null) === (parent ?? null));
 const makeGroupId = () => `grp${Math.random().toString(36).slice(2, 10)}`;
+// Whether `id` is `ancestorId` itself, or nested under it: dropping a group
+// there would make it its own ancestor, so that drop is refused.
+function hasAncestor(tree, id, ancestorId) {
+  for (let cur = id; cur != null; cur = tree.find((g) => g.id === cur)?.parent ?? null) if (cur === ancestorId) return true;
+  return false;
+}
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -143,6 +149,17 @@ export class SpaceList {
     this.addingGroupUnder = null; // a group id, or "" for the top level, while typing a new group's name
     this.groupInput = null;
     this.groupFocus = null;
+    this.overGroup = null; // a group id, while a dragged project hovers its header
+    this.groupPressed = null; // the dragged group's id, while dragging a group header
+    this.groupOver = null; // the group id a dragged group header hovers
+    // A one-time starting point: three empty top-level groups, never reseeded
+    // once this ran (even if the person later deletes all of them).
+    try {
+      if (persist && !localStorage.getItem("project.groups.seeded")) {
+        localStorage.setItem("project.groups.seeded", "1");
+        if (!groupTree().length) setShared(TREE_KEY, ["Impark", "Me", "External"].map((name) => ({ id: makeGroupId(), name, parent: null })));
+      }
+    } catch {}
     if (checking()) return;
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => { if (window()?.visible) this.refreshMachines(cx); });
@@ -436,10 +453,42 @@ export class SpaceList {
       const folded = this.groupsFolded.has(g.id);
       const kids = childGroups(tree, g.id);
       const members = byGroup.get(g.id) ?? [];
+      const dropping = this.overGroup === g.id || (this.groupOver === g.id && this.groupPressed !== null && this.groupPressed !== g.id);
       out.push(h_flex().id(`group-${g.id}`).h(26).flex_none().pl(8 + depth * 14).pr(8).gap(6).items_center().rounded(6)
         .text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => this.toggleGroupFold(g.id, cx))
+        .when(dropping, (el) => el.bg(t.selected))
+        .on_mouse_down("left", () => { this.groupPressed = g.id; this.groupOver = g.id; })
         .on_mouse_down("right", () => this.groupMenu(g))
+        .on_mouse_move((_e, cx) => {
+          if (this.pressed !== null) {
+            if (this.overGroup !== g.id || this.over !== null) { this.overGroup = g.id; this.over = null; cx.notify(); }
+          } else if (this.groupPressed !== null && this.groupPressed !== g.id && this.groupOver !== g.id) {
+            this.groupOver = g.id;
+            cx.notify();
+          }
+        })
+        .on_mouse_up("left", (_e, cx) => {
+          if (this.pressed !== null) {
+            const pid = this.pressed;
+            this.pressed = null;
+            this.over = null;
+            this.overGroup = null;
+            setShared(GROUPS_KEY, { ...(shared(GROUPS_KEY) ?? {}), [pid]: g.id });
+            cx.notify();
+            return;
+          }
+          const from = this.groupPressed;
+          const over = this.groupOver;
+          this.groupPressed = null;
+          this.groupOver = null;
+          if (from !== null && over === g.id && from !== g.id && !hasAncestor(groupTree(), g.id, from)) {
+            setShared(TREE_KEY, groupTree().map((x) => (x.id === from ? { ...x, parent: g.id } : x)));
+          } else if (from === g.id) {
+            this.toggleGroupFold(g.id, cx);
+            return;
+          }
+          cx.notify();
+        })
         .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(10).flex_none())
         .child(div().flex_1().truncate().child(g.name))
         .when(!members.length && !kids.length && this.addingGroupUnder !== g.id, (el) => el.child(div().flex_none().child("empty"))));
@@ -663,8 +712,9 @@ export class SpaceList {
         if (this.pressed === null) return;
         const source = sp.find(s => s.id === this.pressed);
         const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
-        if (this.over !== over) {
+        if (this.over !== over || this.overGroup !== null) {
           this.over = over;
+          this.overGroup = null;
           cx.notify();
         }
       })

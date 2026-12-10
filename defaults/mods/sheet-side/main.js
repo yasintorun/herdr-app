@@ -94,8 +94,9 @@ export default class SheetSide extends View {
   }
 
   cancelSpaceDrag(cx) {
-    if (this.spaces.pressed === null) return;
-    this.spaces.pressed = this.spaces.over = null;
+    if (this.spaces.pressed === null && this.spaces.groupPressed === null) return;
+    this.spaces.pressed = this.spaces.over = this.spaces.overGroup = null;
+    this.spaces.groupPressed = this.spaces.groupOver = null;
     cx.notify();
   }
 
@@ -119,7 +120,7 @@ export default class SheetSide extends View {
         .when(narrow, el => el.justify_center().px(0))
         .child(h_flex().flex_none().gap(2)
           .when(!narrow, el => el.child(this.button(t, "sheet-new-group", "folder-plus", "New group", (_e, cx) => this.spaces.beginNewGroup("", cx))))
-          .child(this.button(t, "sheet-new-space", "plus", "New project", () => run("space.new")))))
+          .child(this.button(t, "sheet-new-space", "plus", "New project", () => openOverlay({ mod: "sheet-side", kind: "popup", width: 200, height: 132, props: { menu: "create" } })))))
       .child(v_flex().id("sheet-spaces").flex_1().min_h(0).px(narrow ? 0 : 8)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
         .on_size_change((_size, cx) => {

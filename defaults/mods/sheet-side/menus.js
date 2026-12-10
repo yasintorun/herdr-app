@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
+import { closeOverlay, exec, keys, machines, openOverlay, panes, pickFolder, props, run, setShared, shared, spaces, window } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
 // Same keys the sidebar (./spaces.js) uses for its nested project groups: a
@@ -72,7 +72,7 @@ export class SidebarMenu {
     this.colors = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
-    if (options.menu === "group") return;
+    if (options.menu === "group" || options.menu === "create") return;
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
@@ -153,6 +153,26 @@ export class SidebarMenu {
     ];
   }
 
+  createItems() {
+    const machine = this.options.machine ?? "";
+    const close = () => closeOverlay(props().overlay);
+    return [
+      { label: "Browse folder", icon: "folder", action: async () => {
+        close();
+        const folder = await pickFolder({ prompt: "Choose a project folder" });
+        if (folder) run("space.new", { folder, machine });
+      } },
+      { label: "Clone from URL", icon: "git-branch", action: () => {
+        close();
+        openOverlay({ mod: "new-project", kind: "dialog", width: 440, height: 220, props: { action: "clone", machine } });
+      } },
+      { label: "Create new project", icon: "plus", action: () => {
+        close();
+        openOverlay({ mod: "new-project", kind: "dialog", width: 440, height: 220, props: { action: "create", machine } });
+      } },
+    ];
+  }
+
   groupItems() {
     const { group: id } = this.options;
     return [{ label: "Delete group", icon: "x", action: () => {
@@ -173,7 +193,10 @@ export class SidebarMenu {
   }
 
   render(t) {
-    const menu = this.options.menu === "space" ? this.spaceItems() : this.options.menu === "group" ? this.groupItems() : this.machines();
+    const menu = this.options.menu === "space" ? this.spaceItems()
+      : this.options.menu === "group" ? this.groupItems()
+      : this.options.menu === "create" ? this.createItems()
+      : this.machines();
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
