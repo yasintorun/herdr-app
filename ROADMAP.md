@@ -53,6 +53,24 @@ test repos) without manual per-project setup.
   used by `spaces/main.js`'s right-click). Kept both implementations in sync
   so the groups feature also works if a layout ever switches back to
   `spaces/main.js`.
+- **Claude accounts, global and per group**, in
+  `defaults/mods/sheet-side/accounts.js` and `src/accounts.rs`. The
+  sidebar's foot shows the account new terminals start under and its fullest
+  limit. Its list switches the global account, adds one by signing in
+  (`claude auth login` into the account's own folder,
+  `<appHome>/claude-accounts/<id>`) or from a `claude setup-token` token (kept
+  in the OS keychain), and shows each signed-in account's email, plan and
+  5-hour/weekly limits as Anthropic reports them. A project group can have
+  its own account (the group's menu; shown as a chip on its row), which wins
+  over the global one for its projects and the groups below it. The app, not
+  a mod, applies the choice when it starts a terminal (`start_launch`): the
+  terminal gets `CLAUDE_SECURESTORAGE_CONFIG_DIR` (a signed-in account) or
+  `CLAUDE_CODE_OAUTH_TOKEN` (a token) and a `herdr.account` label, so
+  `herdr-core` is unchanged and no mod API grew an `env` argument. Known
+  limits: a setup-token can't read its own email or usage (Anthropic answers
+  403), terminals a program starts itself through `hc run` (sub-agents) use
+  this computer's login, and a running terminal keeps the account it started
+  with.
 
 ## Planned
 
@@ -80,41 +98,17 @@ protocol change:
 - An unassigned project defaults to no group (flat, top-level), so this is
   fully backward compatible and zero-setup for a single-group user.
 
-### 2. Per-group default account + session-level override
+### 2. Accounts: what's left
 
-Unlike grouping, this **does** need a small native change: the mod API
-(`herdr.d.ts` / `run()`) has no way today to set environment variables for
-a new terminal — `space.new`, `tab.new` and `terminal.open` only take
-`argv`/`folder`/`machine`/etc. (checked `defaults/herdr.d.ts`). The spawn
-path already threads an env map per terminal
-(`herdr-core/crates/herdr-core/src/holder_proto.rs: HolderSpec.env`,
-built in `exec.rs` and used by `holder.rs: spawn_pty`), it's just not
-exposed to callers beyond the core's own `program_env()`/labels.
+Global and per-group Claude accounts are done (see above). Still open:
 
-Planned change (in `herdr-core`, surfaced through `herdr-shell`'s bridge
-into this app's mod API):
-
-1. Add an optional `env: BTreeMap<String, String>` to the RPC args for
-   `space.new` / `tab.new` / `terminal.open` (wherever a new terminal is
-   actually spawned), merged on top of `program_env()` before `spawn_pty`.
-2. Expose it in `herdr.d.ts`'s `run()` docs and accept it from mod JS.
-3. In the `spaces` mod, store **global** (`shared("account.global")`),
-   **per-group** (`shared("account.groups")`, keyed by group path, falling
-   back to global when unset) and **per-session** (kept in that project's
-   own local state, falling back to its group, then global) account
-   profiles — each profile is just a small env override map (e.g.
-   `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`, or whatever a given CLI agent
-   reads for account selection).
-4. Resolve the effective env at the moment a new terminal is created in a
-   project (session > group > global, first one set wins) and pass it via
-   the new `env` arg.
-5. Zero-setup stays intact: nothing is set anywhere -> no env override is
-   added -> today's single-account behavior, unchanged.
-
-This phase touches `herdr-core` (schema + spawn path) and `herdr-app`
-(mod UI: where to edit a group's/session's account, a settings panel or a
-menu entry) together, so it's scoped as its own step after nested groups
-land and are confirmed working.
+- **Per-project (session-level) override**: a project's own account, ahead
+  of its group's. Same shape as `account.groups`, keyed by project.
+- **Other agents' accounts** (Gemini, Codex): `src/accounts.rs` only knows
+  how Claude Code is pointed at a login.
+- **Sub-agents**: a terminal a program starts through `hc run` gets the
+  core's environment, not its parent's account. Needs `herdr-core` to pass
+  the parent's account on (or the app to start such terminals).
 
 ### Out of scope for now
 
