@@ -5,7 +5,20 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
+import { spaces, machines, panes, run, openOverlay, exec, hc, home, readTextFile, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
+
+// The Claude CLI's own interactive login (~/.claude/.credentials.json),
+// separate from any setup-token account the accounts mod stores. Read-only
+// here: just its plan tier, to show instead of a generic footer label.
+export async function defaultClaudeTier() {
+  try {
+    const raw = await readTextFile(`${home().replace(/\\/g, "/")}/.claude/.credentials.json`);
+    if (raw === null) return null;
+    const oauth = JSON.parse(raw)?.claudeAiOauth;
+    const tier = String(oauth?.rateLimitTier || oauth?.subscriptionType || "").replace(/^default_claude_/, "").replace(/_/g, " ").trim();
+    return tier ? tier.replace(/\b\w/g, (c) => c.toUpperCase()) : null;
+  } catch { return null; }
+}
 
 // A small user-defined, arbitrarily nested grouping of projects (e.g. "Impark",
 // "Me / Apps", "Me / Socials", "External"), independent of which machine a

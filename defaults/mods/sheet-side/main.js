@@ -3,7 +3,7 @@ import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
-import { SpaceList } from "./spaces.js";
+import { SpaceList, defaultClaudeTier } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
 export default class SheetSide extends View {
@@ -17,6 +17,9 @@ export default class SheetSide extends View {
       this.scroll = ScrollHandle.new();
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
+    } else if (this.part === "foot") {
+      this.claudeTier = null;
+      cx.spawn(async (cx) => { this.claudeTier = await defaultClaudeTier(); cx.notify(); });
     }
   }
 
@@ -69,27 +72,22 @@ export default class SheetSide extends View {
   }
 
   footer(t, narrow) {
-    const machine = spaces().find(s => s.active)?.machine ?? null;
-    const label = machine ?? "This computer";
-    const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320,
-      props: { menu: "machines" } });
     const openAccounts = () => openOverlay({ mod: "accounts", kind: "popup", width: 280, height: 260, props: {} });
     const { app, mode } = updates();
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
       .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
-    const accounts = this.button(t, "sheet-accounts", "terminal", "Accounts", openAccounts);
+    const tierLabel = this.claudeTier ? `Claude · ${this.claudeTier}` : "Claude accounts";
     if (narrow) return h_flex().size_full().items_center().justify_center().gap(2)
-      .child(this.button(t, "sheet-machines", machine ? "server" : "monitor", label, openMachines).w(22))
-      .child(accounts.w(22))
+      .child(this.button(t, "sheet-accounts", "terminal", tierLabel, openAccounts).w(22))
       .child(settings.w(22));
 
     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
-    return h_flex().size_full().px(8).items_center().justify_between().border_t(1).border_color(t.border)
-      .child(h_flex().id("sheet-machines").min_w(0).h(28).px(8).gap(9).items_center().rounded(7)
-        .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
-        .child(icon(machine ? "server" : "monitor", 15))
-        .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 13)))
-      .child(h_flex().flex_none().gap(2).child(accounts).child(settings));
+    return h_flex().size_full().px(8).items_center().justify_between().gap(6).border_t(1).border_color(t.border)
+      .child(h_flex().id("sheet-accounts").flex_1().min_w(0).h(28).px(8).gap(9).items_center().rounded(7)
+        .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openAccounts)
+        .child(icon("terminal", 15))
+        .child(div().min_w(0).truncate().child(tierLabel)))
+      .child(settings);
   }
 
   revealSpace() {

@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { closeOverlay, theme, props, appHome, readTextFile, writeTextFile, accountSecretSet, accountSecretDelete, shared, setShared } from "herdr";
+import { closeOverlay, theme, props, appHome, home, readTextFile, writeTextFile, accountSecretSet, accountSecretDelete, shared, setShared } from "herdr";
 
 const FILE = () => `${appHome()}/accounts.json`;
 export const secretKey = (id) => `claude:${id}`;
@@ -17,6 +17,19 @@ export async function readAccounts() {
   return Array.isArray(data.accounts) ? data.accounts : [];
 }
 
+// The Claude CLI's own interactive login (~/.claude/.credentials.json), not
+// one added here - shown read-only so "I'm already signed in" isn't invisible.
+async function readDefault() {
+  try {
+    const raw = await readTextFile(`${home().replace(/\\/g, "/")}/.claude/.credentials.json`);
+    if (raw === null) return null;
+    const oauth = JSON.parse(raw)?.claudeAiOauth;
+    if (!oauth?.accessToken) return null;
+    const tier = String(oauth.rateLimitTier || oauth.subscriptionType || "").replace(/^default_claude_/, "").replace(/_/g, " ").trim();
+    return { label: "This computer", tier: tier ? tier.replace(/\b\w/g, (c) => c.toUpperCase()) : null };
+  } catch { return null; }
+}
+
 async function writeAccounts(accounts) {
   await writeTextFile(FILE(), JSON.stringify({ accounts }, null, 2), null);
 }
@@ -24,6 +37,7 @@ async function writeAccounts(accounts) {
 export default class Accounts extends View {
   init(_props, cx) {
     this.accounts = [];
+    this.default = null;
     this.loading = true;
     this.adding = false;
     this.busy = false;
@@ -36,7 +50,9 @@ export default class Accounts extends View {
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
-      this.accounts = await readAccounts();
+      const [def, extra] = await Promise.all([readDefault(), readAccounts()]);
+      this.default = def;
+      this.accounts = extra;
       this.loading = false;
       cx.notify();
     });
@@ -117,12 +133,20 @@ export default class Accounts extends View {
         .child(svg("mods/workspace-chrome/x.svg").size(11)));
   }
 
+  defaultRow(t) {
+    return h_flex().id("account-default").h(32).gap(8).items_center().rounded(7).px(6)
+      .child(svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().text_color(t.dim))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(this.default.label))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(this.default.tier ?? "Claude"));
+  }
+
   renderList(t) {
     return v_flex().gap(2)
       .when(this.loading, (el) => el.child(div().px(6).py(10).text_color(t.dim).text_size(12).child("…")))
       .when(!this.loading, (el) => el
+        .when(Boolean(this.default), (el2) => el2.child(this.defaultRow(t)))
         .children(this.accounts.map((a) => this.row(a, t)))
-        .when(this.accounts.length === 0, (el2) => el2.child(div().px(6).py(10).text_color(t.dim).text_size(12).child("No accounts yet.")))
+        .when(this.accounts.length === 0 && !this.default, (el2) => el2.child(div().px(6).py(10).text_color(t.dim).text_size(12).child("No accounts yet.")))
         .child(h_flex().id("account-add").h(30).gap(6).items_center().rounded(7).px(6).mt(4)
           .text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => this.startAdd(cx))
