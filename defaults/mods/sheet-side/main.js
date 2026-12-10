@@ -73,20 +73,23 @@ export default class SheetSide extends View {
     const label = machine ?? "This computer";
     const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320,
       props: { menu: "machines" } });
+    const openAccounts = () => openOverlay({ mod: "accounts", kind: "popup", width: 280, height: 260, props: {} });
     const { app, mode } = updates();
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
       .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
-    if (narrow) return h_flex().size_full().items_center().justify_center()
+    const accounts = this.button(t, "sheet-accounts", "terminal", "Accounts", openAccounts);
+    if (narrow) return h_flex().size_full().items_center().justify_center().gap(2)
       .child(this.button(t, "sheet-machines", machine ? "server" : "monitor", label, openMachines).w(22))
+      .child(accounts.w(22))
       .child(settings.w(22));
 
     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
     return h_flex().size_full().px(8).items_center().justify_between().border_t(1).border_color(t.border)
-      .child(h_flex().id("sheet-machines").h(28).min_w(0).px(8).gap(9).items_center().rounded(7)
+      .child(h_flex().id("sheet-machines").min_w(0).h(28).px(8).gap(9).items_center().rounded(7)
         .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
         .child(icon(machine ? "server" : "monitor", 15))
         .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 13)))
-      .child(settings);
+      .child(h_flex().flex_none().gap(2).child(accounts).child(settings));
   }
 
   revealSpace() {
