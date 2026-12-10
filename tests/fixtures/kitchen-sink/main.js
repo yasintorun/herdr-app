@@ -133,6 +133,10 @@ import {
   feedbackAttachImages,
   feedbackClearImages,
   sendFeedback,
+  accountSecretSet,
+  accountSecretGet,
+  accountSecretDelete,
+  processTree,
   settings,
   keys,
   openOverlay,
@@ -491,6 +495,10 @@ export default class KitchenSink extends View {
       await pickFiles({ prompt: "Pick", multiple: true });
       await feedbackPickImages();
       await sendFeedback(preview.body, []);
+      await accountSecretSet("ks", "secret");
+      await accountSecretGet("ks");
+      await accountSecretDelete("ks");
+      await processTree([1]);
       await nextCommand();
       await localStorage.flush();
       this.events.push("async-done");

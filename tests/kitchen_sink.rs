@@ -371,6 +371,10 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("pickFiles", Value::Null),
         ("feedbackPickImages", json!([])),
         ("sendFeedback", Value::Null),
+        ("accountSecretSet", Value::Null),
+        ("accountSecretGet", Value::Null),
+        ("accountSecretDelete", Value::Null),
+        ("processTree", json!([])),
         ("nextCommand", json!("focus")),
     ];
     for (name, reply) in async_replies {

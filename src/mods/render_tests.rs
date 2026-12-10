@@ -235,6 +235,11 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("knownAgents", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
+    // A fixture keeps no secrets and has no processes to scan.
+    for name in ["accountSecretSet", "accountSecretGet", "accountSecretDelete"] {
+        module = module.async_function(name, |_| Ok(async { Ok(HostValue::Null) }));
+    }
+    module = module.async_function("processTree", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
     module = module.async_function("nextCommand", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     for name in ["exec", "hc", "readTextFile", "writeTextFile", "sendFeedback"] {
@@ -632,7 +637,7 @@ fn herdr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     for (props, expected) in [
-        (json!({"part":"spaces"}), "Spaces"),
+        (json!({"part":"spaces"}), "Projects"),
         (json!({"part":"agents"}), "Agents"),
         (json!({"part":"top"}), "Search"),
         (json!({"part":"foot"}), "This computer"),
@@ -709,7 +714,8 @@ fn herdr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     for platform in ["linux", "windows"] {
-        for (width, sidebar, panels) in [(640, 268, true), (530, 268, false), (420, 268, false), (420, 44, true)] {
+        // Three panel buttons (Files, Changes, Sessions): their icons need 32 px more than two did.
+        for (width, sidebar, panels) in [(672, 268, true), (530, 268, false), (420, 268, false), (420, 44, true)] {
             let mut values = fixture(true, props(), updates("current", "current"));
             values.insert("checking".into(), json!(true));
             values.insert("window".into(), json!({"platform":platform,"buttons":true,"maximized":true}));
