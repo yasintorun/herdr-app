@@ -24,7 +24,17 @@ export function appHome(): string;
  *  Keychain, the Linux Secret Service) under `key`, namespaced to this app's
  *  own home (a forked/isolated app never sees another's entries). For a
  *  secret, such as an account token; non-secret metadata belongs in a JSON
- *  file instead, through readTextFile/writeTextFile. */
+ *  file instead, through readTextFile/writeTextFile.
+ *
+ *  The app reads one kind of entry itself: `claude:<id>`, the `claude setup-token`
+ *  token of the Claude account `<id>`, which a terminal starting under that account
+ *  gets as CLAUDE_CODE_OAUTH_TOKEN. An account signed in with the claude CLI keeps
+ *  its login in `<appHome>/claude-accounts/<id>` instead, and the terminal is
+ *  pointed there. Which account a new terminal starts under is shared state:
+ *  `account.global` (an id; unset means this computer's own login) and
+ *  `account.groups` (`{ [project group id]: id | "system" }`: a group's own account,
+ *  for its projects and the groups below it). The terminal's `herdr.account` label
+ *  names the account it started with; terminals on other machines get none. */
 export function accountSecretSet(key: string, value: string): Promise<null>;
 /** Reads a secret `accountSecretSet` stored under `key`, or null if there is none. */
 export function accountSecretGet(key: string): Promise<string | null>;
