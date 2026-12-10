@@ -158,8 +158,10 @@ export class SidebarMenu {
     const close = () => closeOverlay(props().overlay);
     return [
       { label: "Browse folder", icon: "folder", action: async () => {
-        close();
+        // Awaited first: closing the popup tears down its script context,
+        // which would strand this call mid-flight and never create anything.
         const folder = await pickFolder({ prompt: "Choose a project folder" });
+        close();
         if (folder) run("space.new", { folder, machine });
       } },
       { label: "Clone from URL", icon: "git-branch", action: () => {
