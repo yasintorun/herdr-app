@@ -248,6 +248,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
             let first = a.get(0).map(from_host).unwrap_or(Value::Null);
             let reply = match name {
                 "readTextFile" if first == "/fixture/app/settings.json" || first == "/fixture/.ssh/config" => Some(Value::Null),
+                // The sidebar's foot looks for an older accounts list and for this computer's Claude login: none here.
+                "readTextFile" if ["/fixture/app/accounts.json", "/fixture/.claude/.credentials.json", "/fixture/.claude.json"].iter().any(|path| first == *path) => Some(Value::Null),
                 "writeTextFile" if first == "/fixture/app/settings.json" => Some(Value::Null),
                 "readTextFile" => first
                     .as_str()
@@ -640,9 +642,12 @@ fn herdr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
         (json!({"part":"spaces"}), "Projects"),
         (json!({"part":"agents"}), "Agents"),
         (json!({"part":"top"}), "Search"),
-        (json!({"part":"foot"}), "This computer"),
+        (json!({"part":"foot"}), "Claude account"),
         (json!({"menu":"machines"}), "Manage machines"),
         (json!({"menu":"space","space":"s1"}), "Color"),
+        (json!({"menu":"group","group":"g1"}), "Use the global account"),
+        (json!({"menu":"accounts"}), "Sign in to another account"),
+        (json!({"menu":"signin"}), "Sign in to Claude in the browser"),
     ] {
         let mut values = fixture(true, props, updates("current", "current"));
         values.insert("checking".into(), json!(true));

@@ -5,41 +5,9 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { spaces, agents, machines, panes, run, openOverlay, exec, hc, home, readTextFile, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
+import { spaces, agents, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
+import { accountList, groupAccountChip } from "./accounts.js";
 import { age } from "./agents.js";
-
-// The Claude CLI's own interactive login - separate from any setup-token
-// account the accounts mod stores. Read-only: email/plan/weekly usage %, to
-// show instead of a generic footer label. ~/.claude/.credentials.json has
-// the login itself (so "is anyone logged in" is answered even if the cache
-// below is missing); ~/.claude.json caches the friendlier account/usage
-// details Claude Code's own UI shows, refreshed whenever it last checked -
-// so percent can lag behind the real, current usage.
-export async function defaultClaudeAccount() {
-  try {
-    const credRaw = await readTextFile(`${home().replace(/\\/g, "/")}/.claude/.credentials.json`);
-    if (credRaw === null) return null;
-    const oauth = JSON.parse(credRaw)?.claudeAiOauth;
-    if (!oauth?.accessToken) return null;
-
-    let email = null, plan = null, percent = null, severity = "normal";
-    try {
-      const metaRaw = await readTextFile(`${home().replace(/\\/g, "/")}/.claude.json`);
-      const meta = metaRaw === null ? null : JSON.parse(metaRaw);
-      email = meta?.oauthAccount?.emailAddress ?? null;
-      plan = meta?.oauthAccount?.planDisplayName ?? null;
-      const limits = meta?.cachedUsageUtilization?.utilization?.limits;
-      const weekly = Array.isArray(limits) ? limits.find((l) => l.kind === "weekly_all") : null;
-      if (typeof weekly?.percent === "number") { percent = weekly.percent; severity = weekly.severity ?? "normal"; }
-    } catch {}
-
-    if (!plan) {
-      const tier = String(oauth.rateLimitTier || oauth.subscriptionType || "").replace(/^default_claude_/, "").replace(/_/g, " ").trim();
-      plan = tier ? tier.replace(/\b\w/g, (c) => c.toUpperCase()) : null;
-    }
-    return { label: email ?? "This computer", plan, percent, severity };
-  } catch { return null; }
-}
 
 // A small user-defined, arbitrarily nested grouping of projects (e.g. "Impark",
 // "Me / Apps", "Me / Socials", "External"), independent of which machine a
@@ -424,7 +392,9 @@ export class SpaceList {
   }
 
   groupMenu(g) {
-    openOverlay({ mod: "sheet-side", kind: "popup", width: 200, height: 100, props: { menu: "group", group: g.id } });
+    // "Use the global account", this computer, every added account, and "Delete group" under its rule.
+    const items = 3 + accountList().length;
+    openOverlay({ mod: "sheet-side", kind: "popup", width: 232, height: 19 + items * 31, props: { menu: "group", group: g.id } });
   }
 
   // Starts (or, called again with the same target, keeps) the inline "name
@@ -493,6 +463,8 @@ export class SpaceList {
       const kids = childGroups(tree, g.id);
       const members = byGroup.get(g.id) ?? [];
       const dropping = this.overGroup === g.id || (this.groupOver === g.id && this.groupPressed !== null && this.groupPressed !== g.id);
+      // Its own Claude account, when it doesn't follow the global one (right-click to change).
+      const account = groupAccountChip(g.id);
       out.push(h_flex().id(`group-${g.id}`).h(26).flex_none().pl(8 + depth * 14).pr(8).gap(6).items_center().rounded(6)
         .text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover))
         .when(dropping, (el) => el.bg(t.selected))
@@ -530,7 +502,9 @@ export class SpaceList {
         })
         .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(10).flex_none())
         .child(div().flex_1().truncate().child(g.name))
-        .when(!members.length && !kids.length && this.addingGroupUnder !== g.id, (el) => el.child(div().flex_none().child("empty"))));
+        .when(!members.length && !kids.length && this.addingGroupUnder !== g.id, (el) => el.child(div().flex_none().child("empty")))
+        .when(Boolean(account), (el) => el.child(div().id(`group-account-${g.id}`).flex_none().max_w(96).truncate().px(5).rounded(4)
+          .bg(t.hover).text_size(10.5).text_color(account.warn ? t.blocked : t.muted).tooltip(account.tooltip).child(account.label))));
       if (folded) return;
       for (const k of kids) renderGroup(k, depth + 1);
       for (const r of members) { out.push(this.indented(draw(r), depth + 1)); note(r); }

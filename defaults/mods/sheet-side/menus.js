@@ -1,21 +1,13 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { appHome, closeOverlay, exec, keys, machines, openOverlay, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, window } from "herdr";
+import { closeOverlay, exec, keys, machines, openOverlay, panes, pickFolder, props, run, setShared, shared, spaces, window } from "herdr";
+import { assignableAccounts, groupAccount, setGroupAccount } from "./accounts.js";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
 // Same keys the sidebar (./spaces.js) uses for its nested project groups: a
 // tiny shared tree, no core/protocol involvement.
 const GROUPS_KEY = "project.groups";
 const TREE_KEY = "project.group_tree";
-// Which Claude account (by id, from the accounts mod's accounts.json) a
-// group uses, keyed by group id. Duplicated (not imported) from the
-// accounts mod, which otherwise has no reason to load in this popup.
-const ACCOUNT_GROUPS_KEY = "account.groups";
-async function readAccounts() {
-  const raw = await readTextFile(`${appHome()}/accounts.json`);
-  const data = raw === null ? {} : JSON.parse(raw);
-  return Array.isArray(data.accounts) ? data.accounts : [];
-}
 function groupPath(tree, id) {
   const names = [];
   let cur = tree.find((g) => g.id === id);
@@ -81,13 +73,7 @@ export class SidebarMenu {
     this.colors = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
-    if (options.menu === "create") return;
-    if (options.menu === "group") {
-      cx.spawn(async cx => {
-        try { this.accounts = await readAccounts(); cx.notify(); } catch {}
-      });
-      return;
-    }
+    if (options.menu === "create" || options.menu === "group") return;
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
@@ -192,21 +178,18 @@ export class SidebarMenu {
 
   groupItems() {
     const { group: id } = this.options;
-    const assigned = (shared(ACCOUNT_GROUPS_KEY) ?? {})[id] ?? null;
-    const assign = (account) => ({ label: `Claude: ${account.label}`, icon: "terminal", action: () => {
+    // The Claude account this group's projects start terminals under: its own, or the global one.
+    const own = groupAccount(id);
+    const use = (account, label, icon) => ({ label, icon, checked: own === account, action: () => {
       closeOverlay(props().overlay);
-      setShared(ACCOUNT_GROUPS_KEY, { ...(shared(ACCOUNT_GROUPS_KEY) ?? {}), [id]: account.id });
+      setGroupAccount(id, account);
     } });
     return [
-      ...(this.accounts ?? []).map(assign),
-      ...(assigned ? [{ label: "Clear Claude account", icon: "x", action: () => {
+      use(null, "Use the global account", "layers"),
+      ...assignableAccounts().map((a) => use(a.id, a.title, a.icon)),
+      { label: "Delete group", icon: "x", separated: true, action: () => {
         closeOverlay(props().overlay);
-        const groups = { ...(shared(ACCOUNT_GROUPS_KEY) ?? {}) };
-        delete groups[id];
-        setShared(ACCOUNT_GROUPS_KEY, groups);
-      } }] : []),
-      { label: "Delete group", icon: "x", action: () => {
-        closeOverlay(props().overlay);
+        setGroupAccount(id, null);
         const tree = shared(TREE_KEY) ?? [];
         const parent = tree.find((g) => g.id === id)?.parent ?? null;
         setShared(TREE_KEY, tree.filter((g) => g.id !== id).map((g) => (g.parent === id ? { ...g, parent } : g)));

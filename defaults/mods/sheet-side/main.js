@@ -2,13 +2,16 @@ import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
+import { AccountsFoot, AccountsPanel, SignInBar, describe, fullestLimit, globalAccount, limitBar, openAccounts, shortTitle } from "./accounts.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
-import { SpaceList, defaultClaudeAccount } from "./spaces.js";
+import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
 export default class SheetSide extends View {
   init(_props, cx) {
     const options = props();
+    if (options?.menu === "accounts") { this.menu = new AccountsPanel(options, cx); return; }
+    if (options?.menu === "signin") { this.menu = new SignInBar(); return; }
     if (options?.menu) { this.menu = new SidebarMenu(options, cx); return; }
     this.part = options?.part ?? "spaces";
     const persist = !checking();
@@ -18,8 +21,7 @@ export default class SheetSide extends View {
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
     } else if (this.part === "foot") {
-      this.claude = null;
-      cx.spawn(async (cx) => { this.claude = await defaultClaudeAccount(); cx.notify(); });
+      this.accounts = new AccountsFoot(cx, persist);
     }
   }
 
@@ -72,13 +74,15 @@ export default class SheetSide extends View {
   }
 
   footer(t, narrow) {
-    const openAccounts = () => openOverlay({ mod: "accounts", kind: "popup", width: 280, height: 260, props: {} });
     const { app, mode } = updates();
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
       .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
-    const claude = this.claude;
-    const label = claude?.label ?? "Claude accounts";
-    const tooltip = claude?.plan ? `${label} · ${claude.plan}` : label;
+    // The global account: the one new terminals use, unless their project group has its own.
+    const account = describe(globalAccount());
+    const limit = fullestLimit(account.limits);
+    const label = account.kind === "system" && !account.detail ? "Claude account" : shortTitle(account.title);
+    const tooltip = [account.kind === "system" && !account.detail ? "Claude accounts" : account.title, account.plan,
+      limit ? `${limit.label} ${Math.round(limit.percent)}% used` : null].filter(Boolean).join(" · ");
     if (narrow) return h_flex().size_full().items_center().justify_center().gap(2)
       .child(this.button(t, "sheet-accounts", "terminal", tooltip, openAccounts).w(22))
       .child(settings.w(22));
@@ -89,10 +93,9 @@ export default class SheetSide extends View {
         .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(tooltip).on_click(openAccounts)
         .child(icon("terminal", 15))
         .child(div().min_w(0).truncate().child(label))
-        .when(claude?.percent != null, el => el
-          .child(h_flex().w(32).h(4).flex_none().rounded_full().overflow_hidden().bg(t.border)
-            .child(div().h_full().rounded_full().bg(claude.severity === "normal" ? t.accent : t.blocked).w(`${Math.max(0, Math.min(100, claude.percent))}%`)))
-          .child(div().flex_none().text_size(11).text_color(t.dim).child(`${Math.round(claude.percent)}%`))))
+        .when(Boolean(limit), el => el
+          .child(limitBar(t, limit, 32))
+          .child(div().flex_none().text_size(11).text_color(limit.severity === "normal" ? t.dim : t.blocked).child(`${Math.round(limit.percent)}%`))))
       .child(settings);
   }
 
