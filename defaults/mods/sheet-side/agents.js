@@ -1,6 +1,6 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
+import { agents, terminals, panes, focused, spaces, hc, exec, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
@@ -50,6 +50,90 @@ export function age(ms) {
   return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
 }
 
+function formatRam(bytes) {
+  if (!bytes) return null;
+  const mb = bytes / (1024 * 1024);
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
+}
+
+const APPS_POLL_MS = 25000;
+
+// The thing actually doing work (e.g. claude.exe under the shell that holds
+// its pane), rather than that shell: what a dev server it starts would be a
+// child of. Falls back to the terminal's own pid for one without a tracked
+// foreground program.
+async function foregroundPid(address) {
+  try {
+    const r = await hc(["get", address, "--json"]);
+    if (r.code !== 0) return null;
+    const info = JSON.parse(r.stdout);
+    return info.foreground?.pid ?? info.pid ?? null;
+  } catch { return null; }
+}
+
+// One exec call for every tracked agent at once: netstat for listening
+// ports (fast), one CIM process table for the parent/child tree plus each
+// process's own memory and CPU time (Win32_Process already carries
+// WorkingSetSize/KernelModeTime/UserModeTime, so nothing else needs asking).
+// Walking down from an agent's own root pid finds which descendant (a dev
+// server it started, say) owns a listening port - that's an "app" of its.
+// Costs ~1s, almost all of it the CIM query: too much to run on render, so
+// APPS_POLL_MS paces it instead, and only while there is a tracked agent.
+async function scanApps(roots) {
+  if (!roots.length) return new Map();
+  const script = `$roots = @(${roots.join(",")})
+$portLines = netstat -ano -p TCP | Select-String "LISTENING"
+$portMap = @{}
+foreach ($line in $portLines) {
+  $parts = -split $line.ToString().Trim()
+  $port = [int](($parts[1] -split ':')[-1])
+  $owner = [int]$parts[-1]
+  if (-not $portMap.ContainsKey($owner)) { $portMap[$owner] = New-Object System.Collections.Generic.List[int] }
+  if (-not $portMap[$owner].Contains($port)) { $portMap[$owner].Add($port) }
+}
+$procs = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, WorkingSetSize, KernelModeTime, UserModeTime
+$byPid = @{}
+$childrenOf = @{}
+foreach ($p in $procs) {
+  $byPid[[int]$p.ProcessId] = $p
+  $pp = [int]$p.ParentProcessId
+  if (-not $childrenOf.ContainsKey($pp)) { $childrenOf[$pp] = New-Object System.Collections.Generic.List[int] }
+  $childrenOf[$pp].Add([int]$p.ProcessId)
+}
+$results = foreach ($root in $roots) {
+  $queue = New-Object System.Collections.Generic.Queue[int]
+  $queue.Enqueue($root)
+  $seen = New-Object System.Collections.Generic.HashSet[int]
+  while ($queue.Count -gt 0) {
+    $cur = $queue.Dequeue()
+    if (-not $seen.Add($cur)) { continue }
+    if ($portMap.ContainsKey($cur) -and $byPid.ContainsKey($cur)) {
+      $info = $byPid[$cur]
+      [PSCustomObject]@{
+        root = $root; pid = $cur; name = $info.Name
+        ports = $portMap[$cur]
+        ramBytes = [int64]$info.WorkingSetSize
+        cpuMs = ([int64]$info.KernelModeTime + [int64]$info.UserModeTime) / 10000
+      }
+    }
+    if ($childrenOf.ContainsKey($cur)) { foreach ($c in $childrenOf[$cur]) { $queue.Enqueue($c) } }
+  }
+}
+@($results) | ConvertTo-Json -Compress`;
+  const r = await exec("powershell", ["-NoProfile", "-Command", script]).catch(() => null);
+  if (!r || r.code !== 0) return new Map();
+  let parsed;
+  try { parsed = JSON.parse(r.stdout || "[]"); } catch { return new Map(); }
+  const rows = Array.isArray(parsed) ? parsed : [parsed];
+  const byRoot = new Map();
+  for (const row of rows) {
+    if (!byRoot.has(row.root)) byRoot.set(row.root, []);
+    const ports = Array.isArray(row.ports) ? row.ports : [row.ports];
+    byRoot.get(row.root).push({ pid: row.pid, name: row.name, ports, ramBytes: row.ramBytes, cpuMs: row.cpuMs });
+  }
+  return byRoot;
+}
+
 function appIcon(program, size, t) {
   if (!program?.icon) return null;
   return program.tint
@@ -88,8 +172,61 @@ export class AgentList {
     try { this.changed = JSON.parse(localStorage.getItem("agents.changed") ?? "{}"); }
     catch { this.changed = {}; }
     if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
+    this.apps = new Map(); // agent address -> apps it started, found at the last scan
+    this.appsScanning = false;
+    this.cpuSamples = new Map(); // app pid -> its cpuMs at the last scan, for a CPU% from the delta
 
     if (persist) cx.timer.every(30000, cx => { if (window()?.visible && agents().length) cx.notify(); });
+    // Windows only for now: the scan is netstat/CIM, with no macOS/Linux
+    // equivalent written yet.
+    if (persist && window()?.platform === "windows") cx.timer.every(APPS_POLL_MS, cx => this.scanAppsOnTick(cx));
+  }
+
+  // Skips a tick already in flight, and does no work (and clears any stale
+  // apps) once nothing is tracked - most of the cost is the CIM query, which
+  // only an agent actually running could need explaining.
+  scanAppsOnTick(cx) {
+    if (this.appsScanning || !window()?.visible) return;
+    const list = agents();
+    if (!list.length) {
+      if (this.apps.size) { this.apps = new Map(); cx.notify(); }
+      return;
+    }
+    this.appsScanning = true;
+    cx.spawn(async (cx) => {
+      try {
+        const withPids = await Promise.all(list.map(async (a) => ({ address: a.address, pid: await foregroundPid(a.address) })));
+        const roots = withPids.filter((w) => w.pid).map((w) => w.pid);
+        const byRootPid = await scanApps(roots);
+        const now = Date.now();
+        const next = new Map();
+        for (const { address, pid } of withPids) {
+          if (!pid) continue;
+          const found = byRootPid.get(pid) ?? [];
+          next.set(address, found.map((app) => {
+            const prev = this.cpuSamples.get(app.pid);
+            const cpuPercent = prev && now > prev.at ? Math.max(0, ((app.cpuMs - prev.cpuMs) / (now - prev.at)) * 100) : null;
+            this.cpuSamples.set(app.pid, { cpuMs: app.cpuMs, at: now });
+            return { ...app, cpuPercent };
+          }));
+        }
+        this.apps = next;
+      } catch {}
+      this.appsScanning = false;
+      cx.notify();
+    });
+  }
+
+  appRow(t, address, app) {
+    const ram = formatRam(app.ramBytes);
+    const cpu = app.cpuPercent == null ? null : `${Math.round(app.cpuPercent)}%`;
+    return h_flex().id(`app-${address}-${app.pid}`).h(24).pl(28).pr(8).gap(7).rounded(7).flex_none().items_center()
+      .text_size(11.5).text_color(t.dim).hover(s => s.bg(t.hover))
+      .tooltip(`${app.name} (pid ${app.pid})`)
+      .child(svg("mods/workspace-chrome/server.svg").size(12).flex_none())
+      .child(div().flex_1().min_w(0).truncate().child(`:${app.ports.join(", ")}`))
+      .when(Boolean(ram), el => el.child(div().flex_none().child(ram)))
+      .when(Boolean(cpu), el => el.child(div().flex_none().w(32).text_right().child(cpu)));
   }
 
   restorePins(all) {
@@ -331,7 +468,8 @@ export class AgentList {
         // Until the person chooses, the layout's option decides; a helper that needs you always shows.
         const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
         return [this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced),
-          ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority)))];
+          ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority))),
+          ...(this.apps.get(a.address) ?? []).map(app => this.appRow(t, a.address, app))];
       }) : [])];
     });
   }
