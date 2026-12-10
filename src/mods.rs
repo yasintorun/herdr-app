@@ -72,6 +72,90 @@ pub fn mods_dir() -> PathBuf {
     app_dir().join("mods")
 }
 
+// Windows Credential Manager (one of the OS keychains `accountSecretSet`
+// uses) caps a generic credential's blob at 2560 bytes; keyring's error text
+// calls that "2560 chars" but it's measured after UTF-16 encoding, so a
+// plain-ASCII secret (2 bytes/char) tops out around 1280 chars in practice -
+// confirmed empirically (1000 chars wrote fine, 1500 failed with that exact
+// error). A claude setup-token runs well past that. Values over the chunk
+// size are split across several keychain entries (key.0, key.1, ...) plus a
+// key.chunks entry recording how many, and reassembled on read. A value at
+// or under the chunk size keeps living at `key` directly, as every value did
+// before chunking existed - so those older entries still read back fine
+// with no migration step.
+const SECRET_CHUNK_CHARS: usize = 1000;
+
+fn secret_chunk_key(key: &str, index: usize) -> String {
+    format!("{key}.{index}")
+}
+
+fn secret_chunk_count_key(key: &str) -> String {
+    format!("{key}.chunks")
+}
+
+fn set_secret(service: &str, key: &str, value: &str) -> Result<(), String> {
+    delete_secret(service, key)?;
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= SECRET_CHUNK_CHARS {
+        return keyring::Entry::new(service, key).and_then(|e| e.set_password(value)).map_err(|e| e.to_string());
+    }
+    let mut count = 0;
+    for (index, part) in chars.chunks(SECRET_CHUNK_CHARS).enumerate() {
+        let chunk: String = part.iter().collect();
+        keyring::Entry::new(service, &secret_chunk_key(key, index)).and_then(|e| e.set_password(&chunk)).map_err(|e| e.to_string())?;
+        count = index + 1;
+    }
+    keyring::Entry::new(service, &secret_chunk_count_key(key)).and_then(|e| e.set_password(&count.to_string())).map_err(|e| e.to_string())
+}
+
+fn get_secret(service: &str, key: &str) -> Result<Option<String>, String> {
+    match keyring::Entry::new(service, &secret_chunk_count_key(key)).and_then(|e| e.get_password()) {
+        Ok(count_str) => {
+            let count: usize = count_str.parse().map_err(|_| "corrupt chunk count".to_string())?;
+            let mut value = String::new();
+            for index in 0..count {
+                match keyring::Entry::new(service, &secret_chunk_key(key, index)).and_then(|e| e.get_password()) {
+                    Ok(chunk) => value.push_str(&chunk),
+                    Err(keyring::Error::NoEntry) => return Err(format!("missing chunk {index} of {count}")),
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            Ok(Some(value))
+        }
+        Err(keyring::Error::NoEntry) => match keyring::Entry::new(service, key).and_then(|e| e.get_password()) {
+            Ok(v) => Ok(Some(v)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        },
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn delete_secret(service: &str, key: &str) -> Result<(), String> {
+    let count = match keyring::Entry::new(service, &secret_chunk_count_key(key)).and_then(|e| e.get_password()) {
+        Ok(count_str) => count_str.parse().unwrap_or(0),
+        Err(keyring::Error::NoEntry) => 0,
+        Err(e) => return Err(e.to_string()),
+    };
+    for index in 0..count {
+        if let Ok(entry) = keyring::Entry::new(service, &secret_chunk_key(key, index)) {
+            let _ = entry.delete_credential();
+        }
+    }
+    if count > 0 {
+        if let Ok(entry) = keyring::Entry::new(service, &secret_chunk_count_key(key)) {
+            let _ = entry.delete_credential();
+        }
+    }
+    match keyring::Entry::new(service, key) {
+        Ok(entry) => match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        },
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 const AGENTS_MD: &str = include_str!("../defaults/AGENTS.md");
 
 /// Writes the agent guide and API types, and installs or updates the default
@@ -1407,10 +1491,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let value = a.string(1)?.to_owned();
             let service = app_dir().to_string_lossy().into_owned();
             let (tx, rx) = async_channel::bounded(1);
-            std::thread::spawn(move || {
-                let result = keyring::Entry::new(&service, &key).and_then(|entry| entry.set_password(&value)).map_err(|e| e.to_string());
-                let _ = tx.send_blocking(result);
-            });
+            std::thread::spawn(move || { let _ = tx.send_blocking(set_secret(&service, &key, &value)); });
             Ok(async move {
                 rx.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
                 Ok(HostValue::Null)
@@ -1420,14 +1501,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let key = a.string(0)?.to_owned();
             let service = app_dir().to_string_lossy().into_owned();
             let (tx, rx) = async_channel::bounded(1);
-            std::thread::spawn(move || {
-                let result = match keyring::Entry::new(&service, &key).and_then(|entry| entry.get_password()) {
-                    Ok(v) => Ok(Some(v)),
-                    Err(keyring::Error::NoEntry) => Ok(None),
-                    Err(e) => Err(e.to_string()),
-                };
-                let _ = tx.send_blocking(result);
-            });
+            std::thread::spawn(move || { let _ = tx.send_blocking(get_secret(&service, &key)); });
             Ok(async move {
                 let value = rx.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
                 Ok(value.map(HostValue::from).unwrap_or(HostValue::Null))
@@ -1437,16 +1511,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let key = a.string(0)?.to_owned();
             let service = app_dir().to_string_lossy().into_owned();
             let (tx, rx) = async_channel::bounded(1);
-            std::thread::spawn(move || {
-                let result = match keyring::Entry::new(&service, &key) {
-                    Ok(entry) => match entry.delete_credential() {
-                        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                        Err(e) => Err(e.to_string()),
-                    },
-                    Err(e) => Err(e.to_string()),
-                };
-                let _ = tx.send_blocking(result);
-            });
+            std::thread::spawn(move || { let _ = tx.send_blocking(delete_secret(&service, &key)); });
             Ok(async move {
                 rx.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
                 Ok(HostValue::Null)
@@ -1851,6 +1916,35 @@ fn picked_files(paths: Option<Vec<PathBuf>>) -> herdr_shell::HostResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The platform keychain (e.g. Windows Credential Manager) caps a single
+    // entry around 2560 UTF-16 chars - well under a claude setup-token's
+    // length - so set/get/delete split a large value across several entries.
+    // A dedicated service name keeps this off the app's own keychain namespace.
+    #[test]
+    fn secret_chunking_round_trips_a_value_over_the_platform_limit() {
+        let service = "herdr-app-test-secret-chunking";
+        let key = "probe";
+        let big = "a".repeat(SECRET_CHUNK_CHARS * 2 + 37);
+        set_secret(service, key, &big).unwrap();
+        assert_eq!(get_secret(service, key).unwrap().as_deref(), Some(big.as_str()));
+        assert!(keyring::Entry::new(service, &secret_chunk_key(key, 0)).unwrap().get_password().is_ok(), "stored in chunks");
+        delete_secret(service, key).unwrap();
+        assert_eq!(get_secret(service, key).unwrap(), None);
+        assert!(matches!(keyring::Entry::new(service, &secret_chunk_key(key, 0)).unwrap().get_password(), Err(keyring::Error::NoEntry)), "chunks cleaned up");
+    }
+
+    #[test]
+    fn secret_at_or_under_the_chunk_size_stays_a_single_flat_entry() {
+        let service = "herdr-app-test-secret-chunking";
+        let key = "probe-flat";
+        let small = "a".repeat(SECRET_CHUNK_CHARS);
+        set_secret(service, key, &small).unwrap();
+        assert_eq!(keyring::Entry::new(service, key).unwrap().get_password().unwrap(), small, "no chunk suffix added");
+        assert_eq!(get_secret(service, key).unwrap().as_deref(), Some(small.as_str()));
+        delete_secret(service, key).unwrap();
+        assert_eq!(get_secret(service, key).unwrap(), None);
+    }
 
     #[test]
     fn wsl_host_exec_preserves_explicit_cwd_and_guest_output_bytes() {
