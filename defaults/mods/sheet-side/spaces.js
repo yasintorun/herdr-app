@@ -47,9 +47,6 @@ function spaceLocations(sp, ps) {
   return { spaceByTab, locations };
 }
 const RAIL_CELL = 32;
-// A space's name and its git tail never shrink below this, so a short one ("api")
-// stays readable instead of turning into an ellipsis next to a long branch.
-const SIDE_MIN = 48;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // A repo's name from its git folder: the folder holding .git, a bare repo's own
@@ -672,38 +669,41 @@ export class SpaceList {
     const repo = tree || same(g.name) ? "" : g.name;
     const where = [repo, branch].filter(Boolean).join(" \u00b7 ");
     return h_flex()
-      .flex_auto()
-      .min_w(where ? SIDE_MIN : 0)
       .gap(5)
-      .justify_end()
       .items_center()
-      .text_size(11.5)
+      .min_w(0)
+      .text_size(10.5)
       .text_color(t.dim)
-      .when(Boolean(where), (el) => el.child(div().min_w(0).max_w(110).truncate().tooltip(where).child(where)))
-      .when(g.ahead > 0, (el) => el.child(div().flex_none().child(`\u2191${g.ahead}`)))
-      .when(g.behind > 0, (el) => el.child(div().flex_none().child(`\u2193${g.behind}`)));
+      .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().child(where)))
+      .when(g.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${g.ahead}`)))
+      .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
   row({ w, i, g, tree }, t, fill, fromIndex, sp) {
     const on = w.active;
     const emoji = EMOJI.exec(w.name)?.[0];
     const letters = lettersOn();
+    const indent = tree ? 44 : letters ? 27 : 24;
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
       .px(8)
-      .h(tree ? 28 : 30)
+      .py(3)
+      .h(tree ? 34 : 38)
       .flex_none()
       .justify_center()
+      .gap(2)
       .rounded(7)
       .when(on, (el) => el.bg(t.selected))
       .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
-      .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
-      .when(this.pressed !== null && this.over === w.id && this.pressed !== w.id, (el) => el.child(
-        div().absolute().left(0).right(0).h(2).bg(t.accent)
-          .when(fromIndex < i, line => line.bottom(0))
-          .when(fromIndex > i, line => line.top(0)),
-      ))
+      .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.4))
+      .when(this.pressed !== null && this.over === w.id && this.pressed !== w.id, (el) => el
+        .bg(t.hover)
+        .child(
+          div().absolute().left(4).right(4).h(2).rounded(1).bg(t.accent)
+            .when(fromIndex < i, line => line.bottom(-1))
+            .when(fromIndex > i, line => line.top(-1)),
+        ))
       .on_mouse_down("left", () => {
         this.pressed = w.id;
         this.over = w.id;
@@ -724,6 +724,16 @@ export class SpaceList {
         this.pressed = null;
         this.over = null;
         if (from !== null && over === w.id && from !== w.id) {
+          // Dropped on another project: joins its group (or leaves one, dropped
+          // on an ungrouped project), and lands next to it in the global order.
+          const assigned = groupAssignments();
+          const targetGroup = assigned[w.id] ?? null;
+          if ((assigned[from] ?? null) !== targetGroup) {
+            const groups = { ...assigned };
+            if (targetGroup) groups[from] = targetGroup;
+            else delete groups[from];
+            setShared(GROUPS_KEY, groups);
+          }
           const index = spaces().findIndex(s => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
         } else if (from === w.id) run("space.select", { id: w.id });
@@ -738,9 +748,10 @@ export class SpaceList {
           .when(!tree && letters, el => el.child(letterMark(w.name, fill, 18, 10.5)))
           .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
             .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
-          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
-          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
-      );
+          .child(div().flex_1().min_w(0).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
+          .child(div().flex_none().text_size(10).text_color(tone(t, w.status)).child(glyph(w.status))),
+      )
+      .child(h_flex().h(13).pl(indent).flex_none().when(Boolean(g), el => el.child(this.gitTail(g, tree, w.name, t))));
   }
 
   compact({ w }, t, fill) {
