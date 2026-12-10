@@ -240,7 +240,12 @@ export default class Tabs extends View {
       this.selectedIndex = active;
       if (active >= 0) this.scroll.scroll_to_item(active);
     }
-    const enabled = shared("workspace.panels") ?? ["files", "changes"];
+    const saved = shared("workspace.panels");
+    // Sessions is new: anyone who already chose their panels (so this isn't
+    // undefined) picked before it existed, and so never had a chance to add
+    // it. One-time catch-up, same as a fresh pick would default to.
+    if (Array.isArray(saved) && !saved.includes("sessions") && !checking()) setShared("workspace.panels", [...saved, "sessions"]);
+    const enabled = saved ?? ["files", "changes", "sessions"];
     const windows = w?.platform === "windows";
     const rowWidth = (this.rowWidth ?? Infinity) / settings().zoom;
     const captions = w?.buttons ? 3 * (windows ? 28 : 22) + 2 * 8 + 16 : 0;
@@ -251,8 +256,8 @@ export default class Tabs extends View {
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
     const tabRoom = rowWidth - left - right - restore - captionWidth - 28;
     // Keep room for the active tab before giving any of it to the panels.
-    const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0);
-    const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes").length * 32;
+    const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0) + (enabled.includes("sessions") ? 92 : 0);
+    const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes" || panel === "sessions").length * 32;
     const panelLabels = tabRoom >= 110 + panelWidths;
     const panelIcons = panelLabels || tabRoom >= 110 + iconWidths;
     const tabWidth = tabRoom - (panelLabels ? panelWidths : panelIcons ? iconWidths : 0);
@@ -371,6 +376,7 @@ export default class Tabs extends View {
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
+        .when(panelIcons && enabled.includes("sessions"), el => el.child(panelButton("sessions", "Sessions", "mods/workspace-chrome/clock.svg")))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
           .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
           .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))

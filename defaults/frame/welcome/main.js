@@ -18,6 +18,7 @@ const APPEARANCES = [
 const PANELS = [
   { id: "files", icon: "files", title: "Files", about: "The folder you're in as a tree. Open a file to read it, highlighted." },
   { id: "changes", icon: "git-compare", title: "Changes", about: "What your agents changed: every file with its diff, and a commit box." },
+  { id: "sessions", icon: "clock", title: "Sessions", about: "Your earlier sessions in this folder, grouped by agent. Pick one to resume it in a new tab." },
 ];
 
 function formatShortcut(keys, mac) {

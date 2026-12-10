@@ -402,6 +402,16 @@
                               "bare": true
                             }
                           }
+                        },
+                        {
+                          "id": "sessions",
+                          "type": "block",
+                          "content": {
+                            "mod": "sessions",
+                            "props": {
+                              "bare": true
+                            }
+                          }
                         }
                       ]
                     }
