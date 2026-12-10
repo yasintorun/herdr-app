@@ -1517,6 +1517,25 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 Ok(HostValue::Null)
             })
         })
+        // What runs under each given pid (herdr-procs): read from the OS on its
+        // own thread, without starting a process, so a mod's timer can repeat it.
+        .async_function("processTree", |a| {
+            let roots: Vec<u32> = a.get(0).and_then(HostValue::as_array).into_iter().flatten()
+                .filter_map(|v| match v {
+                    HostValue::Number(n) if n.fract() == 0.0 && *n >= 0.0 && *n <= f64::from(u32::MAX) => Some(*n as u32),
+                    _ => None,
+                })
+                .collect();
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || { let _ = tx.send_blocking(herdr_procs::tree(&roots)); });
+            Ok(async move {
+                let found = rx.recv().await.map_err(|e| HostError::new(e.to_string()))?;
+                Ok(to_host(&Value::Array(found.iter().map(|p| json!({
+                    "root": p.root, "pid": p.pid, "parent": p.parent, "name": p.name,
+                    "ramBytes": p.ram_bytes, "cpuMs": p.cpu_ms, "ports": p.ports,
+                })).collect())))
+            })
+        })
         .function("fonts", |_| Ok(to_host(&json!(*FONTS.lock().unwrap()))))
         .function("updates", |_| Ok(to_host(&crate::update::status())))
         .function("presentUpdateNotes", |a| {

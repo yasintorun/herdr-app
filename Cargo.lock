@@ -3599,6 +3599,7 @@ dependencies = [
  "gpui-pre-platform",
  "gpui-pre-wgpu",
  "gpui-pre-windows",
+ "herdr-procs",
  "herdr-shell",
  "image",
  "keyring",
@@ -3624,6 +3625,13 @@ dependencies = [
  "unicode-bidi",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "herdr-procs"
+version = "0.0.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

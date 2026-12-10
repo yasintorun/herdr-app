@@ -30,6 +30,27 @@ export function accountSecretSet(key: string, value: string): Promise<null>;
 export function accountSecretGet(key: string): Promise<string | null>;
 /** Removes a secret stored under `key`; does nothing if there is none. */
 export function accountSecretDelete(key: string): Promise<null>;
+/** One process under a root pid given to processTree(). */
+export interface ProcessInfo {
+  /** The pid it was reached from: one of the roots asked for. */
+  root: number;
+  pid: number;
+  parent: number;
+  /** Executable name, such as "node.exe". */
+  name: string;
+  /** Working set, in bytes. */
+  ramBytes: number;
+  /** CPU time used since it started, in milliseconds: sample twice for a rate. */
+  cpuMs: number;
+  /** TCP ports it listens on, ascending. */
+  ports: number[];
+}
+/** Every process under each root pid (a terminal's `foreground.pid` from terminals(), say):
+ *  the root first, then its descendants, each with memory, CPU time and listening TCP ports.
+ *  A root that isn't running gives nothing; a process whose parent already exited isn't found.
+ *  Read straight from the OS in tens of milliseconds without starting a process, so a timer
+ *  may repeat it every few seconds. Windows only so far: an empty list elsewhere. */
+export function processTree(roots: number[]): Promise<ProcessInfo[]>;
 /** True while `herdr-app check` loads this mod: `init()` runs for real there
  *  (exec and writeTextFile included), so guard process side effects. */
 export function checking(): boolean;
@@ -272,7 +293,9 @@ export function setAgentOrder(addresses: string[]): null;
 
 /** Every core terminal as `hc ls --json` describes it (address, argv, name, template, parent,
  *  labels, state, ...), with `status` as a plain word, the agent's report in `report`, and
- *  `program` (see Program). Parent addresses use the same machine names as `address`;
+ *  `program` (see Program). `pid` is the process it started (a shell, say) and `foreground`
+ *  the program in front now (`{ pid, name, argv, cwd }`, or null): a root for processTree().
+ *  Parent addresses use the same machine names as `address`;
  *  parents on this computer use bare terminal IDs. Parents that cannot be mapped
  *  stay as the core reported them. View-local selection uses TerminalCell positions;
  *  selection is null when absent or without an attached view. Updates when selection changes,

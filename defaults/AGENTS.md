@@ -1310,6 +1310,9 @@ Rules:
   hidden. To pause a stream or poll, check `window()?.visible` in the timer
   and stop when it turns false. Read it in `render` and restart when true.
   `window()` is null when there is no window (`herdr-app check`), so use `?.`.
+  It is also null while a mod is being constructed (`init`, a class
+  constructor): a timer set up there must ask inside its callback, because
+  `if (window()?.platform === "windows") cx.timer.every(...)` never starts one.
   See `herdr.d.ts` for what each platform reports.
 
 ### UI
@@ -1463,6 +1466,15 @@ All of it is in `herdr.d.ts`. In short:
   `pickFiles({ prompt, multiple })`: the system's file picker (here only),
   resolves with the files' paths or null on cancel, and rejects if the picker fails
   or a path cannot be represented as a string.
+  `processTree(pids)`: every process under each pid (itself first, then its
+  descendants), each `{ root, pid, parent, name, ramBytes, cpuMs, ports }`:
+  working set, CPU time so far (sample twice for a rate) and the TCP ports it
+  listens on. Here only, and Windows only so far (an empty list elsewhere).
+  It reads the OS process table in tens of milliseconds and starts nothing,
+  so a timer may repeat it every few seconds; do not shell out to
+  `Get-CimInstance`/`netstat`/`ps` for the same answer. A terminal's program
+  is `terminals()`'s `foreground.pid` (its shell: `pid`): no `hc get` needed.
+  A process whose parent already exited is not found under the root.
 - Files: `readTextFile(path, { on })` (here, or on that machine),
   `writeTextFile(path, text, expected)` (here only), and
   `watchFolder(dir)` (here only; poll a remote space's folder): resolves with the changed paths the next time anything
