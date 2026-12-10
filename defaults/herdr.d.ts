@@ -20,6 +20,16 @@ export function hc(args: string[]): Promise<ExecResult>;
 export function home(): string;
 /** The app's folder (`~/.config/herdr-app`, or `$HERDR_APP_HOME`): settings.json, keys.json, layouts/. */
 export function appHome(): string;
+/** Stores `value` in the OS keychain (Windows Credential Manager, macOS
+ *  Keychain, the Linux Secret Service) under `key`, namespaced to this app's
+ *  own home (a forked/isolated app never sees another's entries). For a
+ *  secret, such as an account token; non-secret metadata belongs in a JSON
+ *  file instead, through readTextFile/writeTextFile. */
+export function accountSecretSet(key: string, value: string): Promise<null>;
+/** Reads a secret `accountSecretSet` stored under `key`, or null if there is none. */
+export function accountSecretGet(key: string): Promise<string | null>;
+/** Removes a secret stored under `key`; does nothing if there is none. */
+export function accountSecretDelete(key: string): Promise<null>;
 /** True while `herdr-app check` loads this mod: `init()` runs for real there
  *  (exec and writeTextFile included), so guard process side effects. */
 export function checking(): boolean;

@@ -1397,6 +1397,61 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("checking", |_| Ok(HostValue::Bool(checking())))
         .function("home", |_| Ok(home().to_string_lossy().into_owned().into()))
         .function("appHome", |_| Ok(app_dir().to_string_lossy().into_owned().into()))
+        // Secrets (account tokens) in the OS keychain, namespaced to this app's
+        // own home so a forked/isolated app (a different HERDR_APP_HOME) never
+        // sees or collides with another's entries. Account metadata (labels,
+        // which provider) is not secret and belongs in a mod's own JSON file,
+        // read/written through readTextFile/writeTextFile instead.
+        .async_function("accountSecretSet", |a| {
+            let key = a.string(0)?.to_owned();
+            let value = a.string(1)?.to_owned();
+            let service = app_dir().to_string_lossy().into_owned();
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let result = keyring::Entry::new(&service, &key).and_then(|entry| entry.set_password(&value)).map_err(|e| e.to_string());
+                let _ = tx.send_blocking(result);
+            });
+            Ok(async move {
+                rx.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
+                Ok(HostValue::Null)
+            })
+        })
+        .async_function("accountSecretGet", |a| {
+            let key = a.string(0)?.to_owned();
+            let service = app_dir().to_string_lossy().into_owned();
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let result = match keyring::Entry::new(&service, &key).and_then(|entry| entry.get_password()) {
+                    Ok(v) => Ok(Some(v)),
+                    Err(keyring::Error::NoEntry) => Ok(None),
+                    Err(e) => Err(e.to_string()),
+                };
+                let _ = tx.send_blocking(result);
+            });
+            Ok(async move {
+                let value = rx.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
+                Ok(value.map(HostValue::from).unwrap_or(HostValue::Null))
+            })
+        })
+        .async_function("accountSecretDelete", |a| {
+            let key = a.string(0)?.to_owned();
+            let service = app_dir().to_string_lossy().into_owned();
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let result = match keyring::Entry::new(&service, &key) {
+                    Ok(entry) => match entry.delete_credential() {
+                        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                        Err(e) => Err(e.to_string()),
+                    },
+                    Err(e) => Err(e.to_string()),
+                };
+                let _ = tx.send_blocking(result);
+            });
+            Ok(async move {
+                rx.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
+                Ok(HostValue::Null)
+            })
+        })
         .function("fonts", |_| Ok(to_host(&json!(*FONTS.lock().unwrap()))))
         .function("updates", |_| Ok(to_host(&crate::update::status())))
         .function("presentUpdateNotes", |a| {

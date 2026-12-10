@@ -3,3 +3,8 @@
 /.brain
 /AGENTS.local.md
 /node_modules
+
+# Scaffolded once per mod folder by gpui-shell for editor IntelliSense
+# (see the "// why" in any jsconfig.json it writes); local, not shared.
+defaults/mods/*/jsconfig.json
+defaults/mods/*/gpui-kit.d.ts
