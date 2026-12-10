@@ -5,7 +5,8 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, home, readTextFile, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
+import { spaces, agents, machines, panes, run, openOverlay, exec, hc, home, readTextFile, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
+import { age } from "./agents.js";
 
 // The Claude CLI's own interactive login - separate from any setup-token
 // account the accounts mod stores. Read-only: email/plan/weekly usage %, to
@@ -142,6 +143,14 @@ function glyph(status) {
 
 function tone(t, status) {
   return t[status] ?? t.unknown;
+}
+
+// Working speaks up too (a spinner), same as the agents list; idle and null
+// stay as glyph()'s quiet "·" so a space with nothing going on stays quiet.
+function agentMark(t, status) {
+  return status === "working"
+    ? svg("mods/workspace-chrome/spinner.svg").size(10).text_color(t.working).spin(900)
+    : div().flex_none().text_size(10).text_color(tone(t, status)).child(glyph(status));
 }
 
 export async function coreMachines() {
@@ -685,6 +694,13 @@ export class SpaceList {
     });
   }
 
+  // When w.status changed, from the agent that's it: null for nothing to report
+  // (idle, or no agent ever seen here), or a core that omitted the time.
+  agentSince(w) {
+    if (!w.status) return null;
+    return this.bySpace.get(w.id)?.find(a => a.status === w.status)?.since ?? null;
+  }
+
   // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or
   // branch goes when the name already says it (a worktree is named after its branch),
   // and master/main go: nearly every space is on one. When the row is full, it
@@ -717,6 +733,7 @@ export class SpaceList {
     const emoji = EMOJI.exec(w.name)?.[0];
     const letters = lettersOn();
     const indent = tree ? 44 : letters ? 27 : 24;
+    const since = this.agentSince(w);
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -782,7 +799,9 @@ export class SpaceList {
           .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
             .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
           .child(div().flex_1().min_w(0).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
-          .child(div().flex_none().text_size(10).text_color(tone(t, w.status)).child(glyph(w.status))),
+          .child(h_flex().gap(5).flex_none().items_center()
+            .when(Boolean(since), el => el.child(div().text_size(10).text_color(t.dim).child(age(Date.now() - since))))
+            .child(agentMark(t, w.status))),
       )
       .child(h_flex().h(13).pl(indent).flex_none().when(Boolean(g), el => el.child(this.gitTail(g, tree, w.name, t))));
   }
@@ -806,11 +825,18 @@ export class SpaceList {
       .child(lettersOn() ? letterMark(w.name, fill, 18, 10.5)
         : emoji ? div().text_size(14).child(emoji)
         : div().size(12).rounded(4).bg(fill).opacity(w.active ? 1 : 0.75))
-      .child(div().absolute().right(2).text_size(10).text_color(tone(t, w.status)).child(glyph(w.status))));
+      .child(div().absolute().right(2).child(agentMark(t, w.status))));
   }
 
   rows(t, collapsed, sp) {
     const ms = machines();
+    // Per-space agent list, for the row's duration: which one goes with w.status
+    // (the host's own most-urgent-first rollup) rather than recomputing it here.
+    this.bySpace = new Map();
+    for (const a of agents()) {
+      if (!this.bySpace.has(a.space)) this.bySpace.set(a.space, []);
+      this.bySpace.get(a.space).push(a);
+    }
     const colors = { ...(shared("space.colors") ?? {}) };
     let changed = false;
     // Absent spaces can be on a machine whose layout has not loaded yet.

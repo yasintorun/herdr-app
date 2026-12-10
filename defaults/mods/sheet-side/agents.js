@@ -42,7 +42,7 @@ function labelsFor(list) {
   return labels;
 }
 
-function age(ms) {
+export function age(ms) {
   const minutes = Math.floor(ms / 60000);
   if (minutes < 1) return "<1m";
   if (minutes < 60) return `${minutes}m`;
