@@ -131,6 +131,12 @@ fn get_secret(service: &str, key: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// A secret a mod stored with `accountSecretSet`, for the app's own use (the
+/// account a terminal starts under). Blocks on the OS keychain: not for the UI thread.
+pub(crate) fn account_secret(key: &str) -> Result<Option<String>, String> {
+    get_secret(&app_dir().to_string_lossy(), key)
+}
+
 fn delete_secret(service: &str, key: &str) -> Result<(), String> {
     let count = match keyring::Entry::new(service, &secret_chunk_count_key(key)).and_then(|e| e.get_password()) {
         Ok(count_str) => count_str.parse().unwrap_or(0),

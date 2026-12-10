@@ -2935,17 +2935,27 @@ impl AppWindow {
         let display = crate::terminal::initial_display(window);
         let name = name.to_owned();
         self.pending_launches.insert(launch.pane.clone());
+        // The Claude account of this project's group, else the global one (shared state: read here, on the UI thread).
+        let account = crate::accounts::Choice::read(mods::shared).account_for(&launch.space).map(str::to_owned);
         let job = cx.background_executor().spawn(async move {
             let on = launch.machine.as_deref();
             let argv = launch.argv.as_deref().unwrap_or_default();
-            let labels = json!({
+            let mut labels = json!({
                 "herdr.space": crate::mirror::local(&launch.space, on),
                 "herdr.tab": crate::mirror::local(&launch.tab, on),
                 "herdr.seen": "0",
                 "herdr.launch": launch.pane,
             });
+            let here = on.is_none() && crate::wsl::active().is_none();
+            let under = crate::accounts::launch(&mods::app_dir(), account.as_deref(), here, mods::account_secret);
+            if let Some(problem) = &under.problem {
+                tracing::warn!("this terminal starts under this computer's own Claude login: {problem}");
+            }
+            if let Some(id) = &under.account {
+                labels[crate::accounts::LABEL] = id.as_str().into();
+            }
             let result = run_following_folder(launch.cwd.clone(), launch.follow, on, |cwd| {
-                let run = |argv, cwd| core.run(argv, cwd, labels.clone(), on, launch.size, display.clone());
+                let run = |argv, cwd| core.run(argv, cwd, labels.clone(), &under.env, on, launch.size, display.clone());
                 match run(argv.to_vec(), cwd.clone()) {
                     // A machine without sh may have PowerShell instead.
                     Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh")
@@ -2957,12 +2967,17 @@ impl AppWindow {
                     result => result,
                 }
             }).map_err(|e| format!("cannot start a terminal: {e:#}"));
-            (launch, result)
+            (launch, result, under.problem)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (launch, result) = job.await;
+            let (launch, result, account_problem) = job.await;
             let result = this.update_in(cx, |this, window, cx| {
                 this.pending_launches.remove(&launch.pane);
+                // The terminal started anyway, under another login than the one chosen: say so.
+                if let Some(problem) = account_problem.filter(|_| result.is_ok() && !this.draining) {
+                    let note = json!({ "title": "Started under this computer's Claude login", "body": problem, "level": "warning" });
+                    this.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": note }), window, cx);
+                }
                 let result = result.and_then(|(address, cwd)| {
                     let committed = if generation != this.core_generation || this.draining {
                         Err("the core connection changed during launch".into())
