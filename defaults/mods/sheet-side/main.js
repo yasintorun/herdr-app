@@ -3,7 +3,7 @@ import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
-import { SpaceList, defaultClaudeTier } from "./spaces.js";
+import { SpaceList, defaultClaudeAccount } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
 export default class SheetSide extends View {
@@ -18,8 +18,8 @@ export default class SheetSide extends View {
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
     } else if (this.part === "foot") {
-      this.claudeTier = null;
-      cx.spawn(async (cx) => { this.claudeTier = await defaultClaudeTier(); cx.notify(); });
+      this.claude = null;
+      cx.spawn(async (cx) => { this.claude = await defaultClaudeAccount(); cx.notify(); });
     }
   }
 
@@ -76,17 +76,23 @@ export default class SheetSide extends View {
     const { app, mode } = updates();
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
       .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
-    const tierLabel = this.claudeTier ? `Claude · ${this.claudeTier}` : "Claude accounts";
+    const claude = this.claude;
+    const label = claude?.label ?? "Claude accounts";
+    const tooltip = claude?.plan ? `${label} · ${claude.plan}` : label;
     if (narrow) return h_flex().size_full().items_center().justify_center().gap(2)
-      .child(this.button(t, "sheet-accounts", "terminal", tierLabel, openAccounts).w(22))
+      .child(this.button(t, "sheet-accounts", "terminal", tooltip, openAccounts).w(22))
       .child(settings.w(22));
 
     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
     return h_flex().size_full().px(8).items_center().justify_between().gap(6).border_t(1).border_color(t.border)
-      .child(h_flex().id("sheet-accounts").flex_1().min_w(0).h(28).px(8).gap(9).items_center().rounded(7)
-        .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openAccounts)
+      .child(h_flex().id("sheet-accounts").flex_1().min_w(0).h(28).px(8).gap(8).items_center().rounded(7)
+        .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(tooltip).on_click(openAccounts)
         .child(icon("terminal", 15))
-        .child(div().min_w(0).truncate().child(tierLabel)))
+        .child(div().min_w(0).truncate().child(label))
+        .when(claude?.percent != null, el => el
+          .child(h_flex().w(32).h(4).flex_none().rounded_full().overflow_hidden().bg(t.border)
+            .child(div().h_full().rounded_full().bg(claude.severity === "normal" ? t.accent : t.blocked).w(`${Math.max(0, Math.min(100, claude.percent))}%`)))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(`${Math.round(claude.percent)}%`))))
       .child(settings);
   }
 

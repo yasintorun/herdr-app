@@ -17,16 +17,32 @@ export async function readAccounts() {
   return Array.isArray(data.accounts) ? data.accounts : [];
 }
 
-// The Claude CLI's own interactive login (~/.claude/.credentials.json), not
-// one added here - shown read-only so "I'm already signed in" isn't invisible.
+// The Claude CLI's own interactive login - not one added here, shown
+// read-only so "I'm already signed in" isn't invisible. See spaces.js's
+// defaultClaudeAccount (duplicated here: mods only see their own folder).
 async function readDefault() {
   try {
-    const raw = await readTextFile(`${home().replace(/\\/g, "/")}/.claude/.credentials.json`);
-    if (raw === null) return null;
-    const oauth = JSON.parse(raw)?.claudeAiOauth;
+    const credRaw = await readTextFile(`${home().replace(/\\/g, "/")}/.claude/.credentials.json`);
+    if (credRaw === null) return null;
+    const oauth = JSON.parse(credRaw)?.claudeAiOauth;
     if (!oauth?.accessToken) return null;
-    const tier = String(oauth.rateLimitTier || oauth.subscriptionType || "").replace(/^default_claude_/, "").replace(/_/g, " ").trim();
-    return { label: "This computer", tier: tier ? tier.replace(/\b\w/g, (c) => c.toUpperCase()) : null };
+
+    let email = null, plan = null, percent = null, severity = "normal";
+    try {
+      const metaRaw = await readTextFile(`${home().replace(/\\/g, "/")}/.claude.json`);
+      const meta = metaRaw === null ? null : JSON.parse(metaRaw);
+      email = meta?.oauthAccount?.emailAddress ?? null;
+      plan = meta?.oauthAccount?.planDisplayName ?? null;
+      const limits = meta?.cachedUsageUtilization?.utilization?.limits;
+      const weekly = Array.isArray(limits) ? limits.find((l) => l.kind === "weekly_all") : null;
+      if (typeof weekly?.percent === "number") { percent = weekly.percent; severity = weekly.severity ?? "normal"; }
+    } catch {}
+
+    if (!plan) {
+      const tier = String(oauth.rateLimitTier || oauth.subscriptionType || "").replace(/^default_claude_/, "").replace(/_/g, " ").trim();
+      plan = tier ? tier.replace(/\b\w/g, (c) => c.toUpperCase()) : null;
+    }
+    return { label: email ?? "This computer", plan, percent, severity };
   } catch { return null; }
 }
 
@@ -134,10 +150,16 @@ export default class Accounts extends View {
   }
 
   defaultRow(t) {
-    return h_flex().id("account-default").h(32).gap(8).items_center().rounded(7).px(6)
-      .child(svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().text_color(t.dim))
-      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(this.default.label))
-      .child(div().flex_none().text_size(11).text_color(t.dim).child(this.default.tier ?? "Claude"));
+    const d = this.default;
+    return v_flex().id("account-default").gap(2).rounded(7).px(6).py(4)
+      .child(h_flex().gap(8).items_center()
+        .child(svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().text_color(t.dim))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(d.label))
+        .when(Boolean(d.plan), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(d.plan))))
+      .when(d.percent != null, (el) => el.child(h_flex().gap(6).items_center().pl(21)
+        .child(h_flex().flex_1().h(4).rounded_full().overflow_hidden().bg(t.hover)
+          .child(div().h_full().rounded_full().bg(d.severity === "normal" ? t.accent : t.blocked).w(`${Math.max(0, Math.min(100, d.percent))}%`)))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(`${Math.round(d.percent)}%`))));
   }
 
   renderList(t) {

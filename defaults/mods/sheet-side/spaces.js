@@ -7,16 +7,36 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, home, readTextFile, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
 
-// The Claude CLI's own interactive login (~/.claude/.credentials.json),
-// separate from any setup-token account the accounts mod stores. Read-only
-// here: just its plan tier, to show instead of a generic footer label.
-export async function defaultClaudeTier() {
+// The Claude CLI's own interactive login - separate from any setup-token
+// account the accounts mod stores. Read-only: email/plan/weekly usage %, to
+// show instead of a generic footer label. ~/.claude/.credentials.json has
+// the login itself (so "is anyone logged in" is answered even if the cache
+// below is missing); ~/.claude.json caches the friendlier account/usage
+// details Claude Code's own UI shows, refreshed whenever it last checked -
+// so percent can lag behind the real, current usage.
+export async function defaultClaudeAccount() {
   try {
-    const raw = await readTextFile(`${home().replace(/\\/g, "/")}/.claude/.credentials.json`);
-    if (raw === null) return null;
-    const oauth = JSON.parse(raw)?.claudeAiOauth;
-    const tier = String(oauth?.rateLimitTier || oauth?.subscriptionType || "").replace(/^default_claude_/, "").replace(/_/g, " ").trim();
-    return tier ? tier.replace(/\b\w/g, (c) => c.toUpperCase()) : null;
+    const credRaw = await readTextFile(`${home().replace(/\\/g, "/")}/.claude/.credentials.json`);
+    if (credRaw === null) return null;
+    const oauth = JSON.parse(credRaw)?.claudeAiOauth;
+    if (!oauth?.accessToken) return null;
+
+    let email = null, plan = null, percent = null, severity = "normal";
+    try {
+      const metaRaw = await readTextFile(`${home().replace(/\\/g, "/")}/.claude.json`);
+      const meta = metaRaw === null ? null : JSON.parse(metaRaw);
+      email = meta?.oauthAccount?.emailAddress ?? null;
+      plan = meta?.oauthAccount?.planDisplayName ?? null;
+      const limits = meta?.cachedUsageUtilization?.utilization?.limits;
+      const weekly = Array.isArray(limits) ? limits.find((l) => l.kind === "weekly_all") : null;
+      if (typeof weekly?.percent === "number") { percent = weekly.percent; severity = weekly.severity ?? "normal"; }
+    } catch {}
+
+    if (!plan) {
+      const tier = String(oauth.rateLimitTier || oauth.subscriptionType || "").replace(/^default_claude_/, "").replace(/_/g, " ").trim();
+      plan = tier ? tier.replace(/\b\w/g, (c) => c.toUpperCase()) : null;
+    }
+    return { label: email ?? "This computer", plan, percent, severity };
   } catch { return null; }
 }
 
