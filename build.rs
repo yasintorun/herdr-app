@@ -15,6 +15,10 @@ fn walk(dir: &Path, base: &Path, root: &Path, out: &mut Vec<String>) {
     for p in entries {
         if p.is_dir() {
             walk(&p, base, root, out);
+        } else if matches!(p.file_name().and_then(|n| n.to_str()), Some("gpui-kit.d.ts" | "jsconfig.json")) {
+            // The editor helpers gpui-shell writes beside a mod it loads (`herdr-app check`
+            // on this checkout leaves them here). Shipped, they'd make Herdr take its own
+            // mod for an edited one once the shell rewrites them in the app's folder.
         } else {
             let path = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
             println!("cargo:rerun-if-changed={path}");
