@@ -4,7 +4,7 @@
 /AGENTS.local.md
 /node_modules
 
-# Scaffolded once per mod folder by gpui-shell for editor IntelliSense
+# Scaffolded once per mod/frame folder by gpui-shell for editor IntelliSense
 # (see the "// why" in any jsconfig.json it writes); local, not shared.
-defaults/mods/*/jsconfig.json
-defaults/mods/*/gpui-kit.d.ts
+defaults/*/*/jsconfig.json
+defaults/*/*/gpui-kit.d.ts
