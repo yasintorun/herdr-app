@@ -1,10 +1,10 @@
 [package]
 name = "herdr-procs"
 version = "0.0.0"
-description = "What runs under a process: its descendants, their memory, CPU time and listening ports"
+description = "What runs under a process: its descendants, their memory, CPU time, listening ports and command lines; and stopping them"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_System_Diagnostics_Debug", "Win32_System_Threading"] }
