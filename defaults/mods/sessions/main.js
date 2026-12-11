@@ -13,6 +13,7 @@ function location() {
 }
 const key = () => JSON.stringify(location());
 const MAX_PER_PROVIDER = 30;
+const SCAN_LIMIT = 100; // files dated by their last message before the newest are kept
 
 // Claude Code's own directory naming: every character that isn't a plain
 // ASCII letter or digit becomes one literal "-" (confirmed against a real
@@ -22,20 +23,57 @@ const encodeCwd = (path) => path.replace(/[^a-zA-Z0-9]/g, "-");
 // readTextFile caps at 1 MiB, well under a real project's bigger session
 // files (seen past 15 MiB), so it can't read these whole. Only a bounded
 // prefix is read for the title - a session's own ai-title (or its first
-// message, as a fallback) appears in the first few exchanges - and "when"
-// comes from the file's own last-write time instead of its last line, so no
-// full read is ever needed. One exec call lists, caps to the newest
-// MAX_PER_PROVIDER, and reads each one's head, rather than one call per file.
+// message, as a fallback) appears in the first few exchanges.
+//
+// "when" is the session's last message, read from the file's end: Claude
+// Code keeps appending bookkeeping to old sessions (owner, request route,
+// permission mode, costs), so a file's last-write time can be today for a
+// conversation last touched weeks ago. Only user and assistant entries count;
+// a file with none in its last 4 MiB falls back to its write time. Write time
+// is never earlier than the last message, so the SCAN_LIMIT newest files by
+// write time hold every session newer than the oldest of them.
+//
+// One exec call lists, dates, keeps the MAX_PER_PROVIDER newest and reads
+// each one's head, rather than one call per file.
 async function claudeSessionsWindows(dir) {
   const script = `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 & {
   param($p)
   if (-not (Test-Path -LiteralPath $p)) { '[]'; return }
-  $files = Get-ChildItem -LiteralPath $p -Filter *.jsonl -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First ${MAX_PER_PROVIDER}
-  $results = foreach ($f in $files) {
+  function Get-LastMessage($path, $fallback) {
+    foreach ($size in 262144, 4194304) {
+      $stream = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+      try {
+        $count = [int][Math]::Min($size, $stream.Length)
+        $whole = $count -eq $stream.Length
+        $null = $stream.Seek(-$count, 'End')
+        $buffer = New-Object byte[] $count
+        $read = 0
+        while ($read -lt $count) { $n = $stream.Read($buffer, $read, $count - $read); if ($n -le 0) { break }; $read += $n }
+      } finally { $stream.Dispose() }
+      $lines = [System.Text.Encoding]::UTF8.GetString($buffer, 0, $read).Split([char]10)
+      $first = if ($whole) { 0 } else { 1 }
+      for ($i = $lines.Length - 1; $i -ge $first; $i--) {
+        $line = $lines[$i]
+        if (-not ($line.Contains('"type":"user"') -or $line.Contains('"type":"assistant"'))) { continue }
+        try { $entry = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+        if (($entry.type -eq 'user' -or $entry.type -eq 'assistant') -and $entry.timestamp -and -not $entry.isMeta) {
+          if ($entry.timestamp -is [DateTime]) { return $entry.timestamp.ToUniversalTime().ToString('o') }
+          return [string]$entry.timestamp
+        }
+      }
+      if ($whole) { break }
+    }
+    $fallback
+  }
+  $files = Get-ChildItem -LiteralPath $p -Filter *.jsonl -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First ${SCAN_LIMIT}
+  $dated = foreach ($f in $files) { [PSCustomObject]@{ file = $f; when = (Get-LastMessage $f.FullName $f.LastWriteTimeUtc.ToString('o')) } }
+  $newest = @($dated) | Sort-Object { [DateTime]::Parse($_.when, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) } -Descending | Select-Object -First ${MAX_PER_PROVIDER}
+  $results = foreach ($d in $newest) {
+    $f = $d.file
     $title = $null
     foreach ($line in (Get-Content -LiteralPath $f.FullName -TotalCount 100 -Encoding UTF8 -ErrorAction SilentlyContinue)) {
-      if (-not $line) { continue }
+      if (-not $line -or -not ($line.Contains('"type":"ai-title"') -or (-not $title -and $line.Contains('"type":"user"')))) { continue }
       try { $entry = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
       if ($entry.type -eq 'ai-title' -and $entry.aiTitle) { $title = $entry.aiTitle }
       elseif (-not $title -and $entry.type -eq 'user' -and $entry.message.content) {
@@ -46,7 +84,7 @@ async function claudeSessionsWindows(dir) {
     }
     if ($title) { $title = ($title -replace '\\s+', ' ').Trim() }
     if (-not $title) { $title = 'Session' } elseif ($title.Length -gt 80) { $title = $title.Substring(0, 80) }
-    [PSCustomObject]@{ id = $f.BaseName; title = $title; when = $f.LastWriteTimeUtc.ToString('o') }
+    [PSCustomObject]@{ id = $f.BaseName; title = $title; when = $d.when }
   }
   @($results) | ConvertTo-Json -Compress
 } '${dir.replace(/['‘’‚‛]/g, "$&$&")}'`;
@@ -62,10 +100,13 @@ for f in *.jsonl; do
   [ -e "$f" ] || continue
   m=$(stat -c %Y -- "$f" 2>/dev/null || stat -f %m -- "$f" 2>/dev/null)
   printf '%s\\t%s\\n' "$m" "$f"
-done | sort -rn | head -n ${MAX_PER_PROVIDER} | while IFS="$(printf '\\t')" read -r m f; do
+done | sort -rn | head -n ${SCAN_LIMIT} | while IFS="$(printf '\\t')" read -r m f; do
+  when=$(tail -c 4194304 -- "$f" | grep -E '"type":"(user|assistant)"' | grep -v '"isMeta":true' | tail -n 1 | grep -o '"uuid":"[^"]*","timestamp":"[^"]*"' | head -n 1 | sed -e 's/.*"timestamp":"//' -e 's/"$//')
+  [ -n "$when" ] || when=$(date -u -d "@$m" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$m" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
+  printf '%s\\t%s\\n' "$when" "$f"
+done | sort -r | head -n ${MAX_PER_PROVIDER} | while IFS="$(printf '\\t')" read -r when f; do
   title=$(head -n 100 -- "$f" | grep -o '"type":"ai-title"[^}]*"aiTitle":"[^"]*"' | tail -n 1 | sed -e 's/.*"aiTitle":"//' -e 's/"$//')
   id=$(basename -- "$f" .jsonl)
-  when=$(date -u -d "@$m" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$m" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
   printf '%s\\t%s\\t%s\\n' "$id" "\${title:-Session}" "$when"
 done`;
   const r = await exec("sh", ["-c", script, "files", dir]).catch(() => null);
