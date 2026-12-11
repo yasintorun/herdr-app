@@ -2,6 +2,7 @@ import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
 import { AgentList } from "./agents.js";
+import { pausedCount } from "./pause.js";
 import { RUN_SORTS, runSort } from "./runs.js";
 import { AccountsFoot, AccountsPanel, SignInBar, describe, fullestLimit, globalAccount, limitBar, openAccounts, shortTitle } from "./accounts.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
@@ -63,7 +64,7 @@ export default class SheetSide extends View {
   // group says how many need you, so the heading does.
   agentsTitle(t) {
     const list = agents();
-    const count = list.length + (this.agents?.scan.runs.length ?? 0);
+    const count = list.length + (this.agents?.scan.runs.length ?? 0) + pausedCount();
     const needs = list.filter(a => a.status === "blocked").length;
     return h_flex().gap(6).items_center().child("Runs")
       .when(count > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(count))))
@@ -147,10 +148,10 @@ export default class SheetSide extends View {
   agentList(t, narrow) {
     const order = RUN_SORTS[runSort()];
     const sort = this.button(t, "sheet-agent-sort", order.icon, `Sort by ${order.label.toLowerCase()}`,
-      () => openOverlay({ mod: "sheet-side", kind: "popup", width: 180, height: 110, props: { menu: "runsort" } }));
+      () => openOverlay({ mod: "sheet-side", kind: "popup", width: 240, height: 232, props: { menu: "runsort" } }));
     return v_flex().size_full().min_h(0).text_size(13)
       .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6).child(sort)))
-      .when(!narrow && agents().length === 0 && !this.agents.scan.runs.length, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
+      .when(!narrow && agents().length === 0 && !this.agents.scan.runs.length && !pausedCount(), el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Agents that report their status, and dev servers, renders and other commands your projects run, with what each uses. Agents inside tmux may not report it.")
         .child("Nothing running. Agents, servers and long commands show up here.")))
       .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8)

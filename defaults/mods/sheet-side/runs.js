@@ -216,7 +216,7 @@ const isHost = proc => HOSTS.has(stem(proc.name));
 const key = proc => `${proc.pid}:${proc.started}`;
 
 /** terminal address -> the space it belongs to: its label, else the tab showing it, else its parent's. */
-function spacesOfTerminals(all) {
+export function spacesOfTerminals(all) {
   const byTab = new Map(spaces().flatMap(s => (s.tabs ?? []).map(tab => [tab.id, s.id])));
   const shown = new Map(panes().filter(p => p.terminal).map(p => [p.terminal, byTab.get(p.tab)]));
   const byAddress = new Map(all.map(t => [t.address, t]));

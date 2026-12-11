@@ -1,7 +1,8 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, hc, run, setAgentOrder, layoutOptions, window } from "herdr";
-import { RunScanner, formatCpu, formatRam, openPort, runSort } from "./runs.js";
+import { RunScanner, formatCpu, formatRam, openPort, runSort, spacesOfTerminals } from "./runs.js";
+import { PAUSED_LABEL, Pauser } from "./pause.js";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const STATUS_WORDS = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
@@ -92,6 +93,8 @@ export class AgentList {
     this.hoveredRun = null;
     // What each project runs, rescanned every few seconds while the window shows.
     this.scan = new RunScanner(cx, persist);
+    // Idle Claude sessions paused to give their memory back, and brought back when touched.
+    this.pauser = new Pauser(cx, persist);
 
     if (persist) cx.timer.every(30000, cx => { if (window()?.visible && agents().length) cx.notify(); });
   }
@@ -101,6 +104,21 @@ export class AgentList {
     return h_flex().flex_none().items_center().text_size(11).text_color(t.dim)
       .child(div().w(46).text_right().child(formatRam(ramBytes) ?? ""))
       .child(div().w(38).text_right().child(formatCpu(cpuPercent) ?? ""));
+  }
+
+  // A Claude session paused while idle: a click brings the same conversation back.
+  pausedRow(t, k) {
+    return h_flex().id(`paused-${k.address}`).h(26).pl(10).pr(8).gap(7).rounded(7).flex_none().items_center()
+      .text_size(12).text_color(t.muted).hover(s => s.bg(t.hover)).cursor_pointer()
+      .tooltip("Paused to save memory while idle. Click to continue the same conversation.")
+      .on_click((_e, cx) => {
+        run("pane.focus", { terminal: k.address });
+        this.pauser.resume(k.address, cx);
+      })
+      .child(svg("mods/workspace-chrome/pause.svg").size(12).flex_none().text_color(t.dim))
+      .child(div().flex_1().min_w(0).truncate().child(k.name || "Claude"))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child("Paused"))
+      .child(div().w(16).flex_none());
   }
 
   runRow(t, job) {
@@ -353,8 +371,9 @@ export class AgentList {
     // Runs: each project with its agents and what runs in it, ordered by memory, CPU or name.
     const sort = runSort();
     const titles = labelsFor(top.map(({ agent }) => agent));
-    const costOf = item => item.run ?? this.scan.agentCost.get(item.agent.address) ?? null;
-    const nameOf = item => item.run ? item.run.name : titles.get(item.agent.address)?.label ?? "";
+    // A paused session has ended its program: it costs nothing until it comes back.
+    const costOf = item => item.run ?? (item.agent ? this.scan.agentCost.get(item.agent.address) : null) ?? null;
+    const nameOf = item => item.run ? item.run.name : item.paused ? item.paused.name || "Claude" : titles.get(item.agent.address)?.label ?? "";
     const metric = item => sort === "cpu" ? costOf(item)?.cpuPercent ?? 0 : costOf(item)?.ramBytes ?? 0;
     const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
     const compare = (a, b) => sort === "name" ? byName(nameOf(a), nameOf(b)) : metric(b) - metric(a) || byName(nameOf(a), nameOf(b));
@@ -367,6 +386,11 @@ export class AgentList {
     };
     for (const item of top) if (!item.agent.pinned) project(item.agent.space).items.push(item);
     for (const job of this.scan.runs) if (names.has(job.space)) project(job.space).items.push({ run: job });
+    const spaceOf = spacesOfTerminals(all);
+    for (const k of all) {
+      const space = k.labels?.[PAUSED_LABEL] && k.state === "live" ? spaceOf.get(k.address) : null;
+      if (space && names.has(space)) project(space).items.push({ paused: k });
+    }
     const total = items => items.reduce((sum, item) => ({
       ramBytes: sum.ramBytes + (costOf(item)?.ramBytes ?? 0),
       cpuPercent: costOf(item)?.cpuPercent == null ? sum.cpuPercent : (sum.cpuPercent ?? 0) + costOf(item).cpuPercent,
@@ -402,6 +426,7 @@ export class AgentList {
       if (!open) return [header];
       return [header, ...items.flatMap(item => {
         if (item.run) return [this.runRow(t, item.run)];
+        if (item.paused) return [this.pausedRow(t, item.paused)];
         const a = item.agent;
         const kids = helpers.get(a.address);
         const forced = kids.some(k => k.status === "blocked");

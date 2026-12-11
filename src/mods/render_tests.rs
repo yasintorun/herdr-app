@@ -660,6 +660,21 @@ fn herdr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     }
 }
 
+/// A Claude session paused while idle keeps its shell and a label naming the
+/// conversation: Runs lists it under its project, with nothing to measure.
+#[gpui::test]
+fn runs_lists_a_paused_session_under_its_project(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut values = fixture(true, json!({"part":"agents"}), updates("current", "current"));
+    values.insert("checking".into(), json!(true));
+    let terminals = values.get_mut("terminals").unwrap().as_array_mut().unwrap();
+    terminals.push(json!({"address":"t3","name":"Paused task","title":"","argv":["pwsh"],"parent":null,
+        "labels":{"herdr.paused":"4ee1bd14-013d-4b68-b863-4aa816c1705c","herdr.space":"s1"},"state":"live","status":null,"cwd":"/fixture/project"}));
+    let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+    assert!(tree.contains("Paused task") && tree.contains("Paused"), "{tree}");
+}
+
 /// A mod's localStorage write lands on the executor; one that lands after the
 /// staged folder's drop recreates it, and the folder outlives the test.
 #[gpui::test]

@@ -4,6 +4,7 @@ import { closeOverlay, exec, keys, machines, openOverlay, panes, pickFolder, pro
 import { assignableAccounts, groupAccount, setGroupAccount } from "./accounts.js";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 import { RUN_SORTS, RUN_SORT_KEY, runSort } from "./runs.js";
+import { PAUSE_CHOICES, PAUSE_KEY, pauseMinutes } from "./pause.js";
 
 // Same keys the sidebar (./spaces.js) uses for its nested project groups: a
 // tiny shared tree, no core/protocol involvement.
@@ -205,7 +206,15 @@ export class SidebarMenu {
   runSortItems() {
     const on = runSort();
     const pick = (id) => () => { setShared(RUN_SORT_KEY, id); closeOverlay(props().overlay); };
-    return Object.entries(RUN_SORTS).map(([id, { label, icon }]) => ({ label, icon, checked: on === id, action: pick(id) }));
+    const pause = pauseMinutes();
+    const pauseAfter = (minutes) => () => { setShared(PAUSE_KEY, minutes); closeOverlay(props().overlay); };
+    return [
+      ...Object.entries(RUN_SORTS).map(([id, { label, icon }]) => ({ label, icon, checked: on === id, action: pick(id) })),
+      ...PAUSE_CHOICES.map(([minutes, label], i) => ({
+        label: minutes ? `Pause idle Claude after ${label}` : "Never pause idle Claude", icon: "pause",
+        checked: pause === minutes, action: pauseAfter(minutes), separated: i === 0,
+      })),
+    ];
   }
 
   chooseColor(token) {
