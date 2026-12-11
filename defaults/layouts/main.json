@@ -1,6 +1,7 @@
 {
   "id": "root",
   "type": "row",
+  "link_handlers": ["viewer"],
   "options": {
     "pane_gaps": {
       "kind": "choice",

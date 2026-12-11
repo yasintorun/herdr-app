@@ -7266,6 +7266,9 @@ mod tests {
         use serde_json::json;
         let home = crate::mods::app_dir();
         crate::mods::write_workspace().unwrap();
+        // The shipped file viewer handles links: it would enroll into this personal
+        // layout and rewrite it. These tests bring their own link mods.
+        let _ = std::fs::remove_dir_all(home.join("mods/viewer"));
         let folder = home.join("mods").join(mod_name);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("mod.json"), r#"{ "place": "none" }"#).unwrap();

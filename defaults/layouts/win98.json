@@ -1,6 +1,7 @@
 {
   "id": "root",
   "type": "column",
+  "link_handlers": ["viewer"],
   "children": [
     {
       "id": "screen",

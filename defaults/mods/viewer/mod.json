@@ -1,0 +1,6 @@
+{
+  "place": "none",
+  "link_handlers": [
+    { "kind": "file", "pattern": "(?i)\\.(md|markdown|mdx|txt|text|log|sql|csv|tsv|json|jsonc|ya?ml|toml|ini|cfg|conf|xml)$" }
+  ]
+}

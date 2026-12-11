@@ -253,6 +253,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                 "readTextFile" if first == "/fixture/app/settings.json" || first == "/fixture/.ssh/config" => Some(Value::Null),
                 // The sidebar's foot looks for an older accounts list and for this computer's Claude login: none here.
                 "readTextFile" if ["/fixture/app/accounts.json", "/fixture/.claude/.credentials.json", "/fixture/.claude.json"].iter().any(|path| first == *path) => Some(Value::Null),
+                // The file the viewer is opened on.
+                "readTextFile" if first == "/fixture/project/notes.md" => Some(json!("# Notes\n\nA line of **text**.\n")),
                 "writeTextFile" if first == "/fixture/app/settings.json" => Some(Value::Null),
                 "readTextFile" => first
                     .as_str()
@@ -673,6 +675,15 @@ fn runs_lists_a_paused_session_under_its_project(cx: &mut TestAppContext) {
         "labels":{"herdr.paused":"4ee1bd14-013d-4b68-b863-4aa816c1705c","herdr.space":"s1"},"state":"live","status":null,"cwd":"/fixture/project"}));
     let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
     assert!(tree.contains("Paused task") && tree.contains("Paused"), "{tree}");
+}
+
+#[gpui::test]
+fn the_viewer_names_its_file_and_offers_the_system_app(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let values = fixture(true, json!({"file":"/fixture/project/notes.md"}), updates("current", "current"));
+    let tree = describe_with_values(cx, &staged, "mods/viewer", values, None).unwrap();
+    assert!(tree.contains("/fixture/project/notes.md") && tree.contains("Open with system app"), "{tree}");
 }
 
 /// A mod's localStorage write lands on the executor; one that lands after the

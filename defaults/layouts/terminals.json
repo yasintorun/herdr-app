@@ -1,6 +1,7 @@
 {
   "id": "root",
   "type": "column",
+  "link_handlers": ["viewer"],
   "titlebar": "none",
   "traffic_lights": [16, 18],
   "theme": "graphite",

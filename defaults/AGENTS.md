@@ -1192,6 +1192,9 @@ Each mod gets the link kind from its first matching rule. Plain paths use the
 native diagnostic suffix fallback. Bare filenames and backslash paths are skipped.
 The first time a mod has link rules on a personal layout, Herdr adds it to
 that layout. Edit `link_handlers` to reorder or remove it.
+Shipped layouts list `viewer`: it opens clicked text files (Markdown, txt,
+SQL, logs, JSON, YAML, CSV and the like) in a tab of their project; remove it
+from `link_handlers` to open them with the system app instead.
 
 Export `handleLink(click)` from `link.js` (it can be async). It receives
 `{link, source}` and can import the usual functions from `"herdr"`. The source
