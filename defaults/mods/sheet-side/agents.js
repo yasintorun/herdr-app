@@ -302,7 +302,9 @@ export class AgentList {
   rows(t, rail) {
     const all = terminals();
     if (this.persist) this.restorePins(all);
-    const list = agents().map(agent => {
+    // Claude started hidden to read a token's limits is no agent of the person's.
+    const probes = new Set(all.filter(k => k.labels?.["herdr.probe"]).map(k => k.address));
+    const list = agents().filter(agent => !probes.has(agent.address)).map(agent => {
       const request = this.pendingPins.get(agent.address);
       if (!request?.visible) return agent;
       if (request.accepted && agent.pinned === request.pinned) {

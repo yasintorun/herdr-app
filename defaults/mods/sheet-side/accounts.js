@@ -25,7 +25,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import {
   accountSecretDelete, accountSecretGet, accountSecretSet, agents, appHome, checking, closeOverlay, exec, hc, home, notify, openOverlay,
-  panes, props, readTextFile, run, setShared, shared, terminals, window,
+  panes, props, readTextFile, run, runAsAccount, setShared, shared, spaces, terminals, window,
 } from "herdr";
 import { exists, mkdir, readdir, rmdir, unlink } from "fs/promises";
 
@@ -35,7 +35,7 @@ const GLOBAL_KEY = "account.global"; // the account for every terminal; unset: S
 const GROUPS_KEY = "account.groups"; // { [group id]: account id or SYSTEM }
 const INFO_KEY = "account.info"; // { [account id]: what Anthropic last said about it }
 const SIGNIN_KEY = "account.signin"; // the sign-in in flight: { id, terminal, overlay }
-const TODO_KEY = "account.todo"; // what the list asks of the foot: { signin: { email }, refresh: { at, maxAge }, continue: { pane, account } }
+const TODO_KEY = "account.todo"; // what the list asks of the foot: { signin: { email }, refresh: { at, maxAge }, continue: { pane, account }, check: { id } }
 const FOLDERS_KEY = "account.login_folders"; // { version, ok, at }: see checkLoginFolders
 const TREE_KEY = "project.group_tree";
 
@@ -115,8 +115,9 @@ function groupsUsing(account) {
 function claudeAgentsByAccount() {
   const account = new Map(terminals().map((t) => [t.address, t.labels?.["herdr.account"] || SYSTEM]));
   const counts = {};
+  const probes = new Set(terminals().filter((t) => t.labels?.[PROBE_LABEL]).map((t) => t.address));
   for (const a of agents()) {
-    if (a.program?.key !== "claude") continue;
+    if (a.program?.key !== "claude" || probes.has(a.address)) continue;
     const id = account.get(a.address) ?? SYSTEM;
     counts[id] = (counts[id] ?? 0) + 1;
   }
@@ -184,6 +185,116 @@ export function readLimits(usage) {
   return limits;
 }
 
+// ---- A token's limits, as Claude Code's own /status shows them ----
+
+// Anthropic tells a setup-token its limits only through Claude Code. So the foot
+// starts Claude hidden (no pane) under the token, opens /status on its Usage tab,
+// reads the screen and ends it: one claude process for some seconds, no message
+// sent. Lean: no MCP servers, hooks or plugins. In a folder Claude already
+// trusts, since a new one would ask, and that is the person's to answer.
+const TOKEN_REFRESH_MS = 30 * MINUTE; // while the window is shown
+const TOKEN_OPEN_REFRESH_MS = 10 * MINUTE; // and when the accounts list is opened
+const PROBE_ARGV = ["claude", "--setting-sources", "project", "--strict-mcp-config"];
+const PROBE_LABEL = "herdr.probe";
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+// "Resets Dec 12, 2am (Europe/Istanbul)" or "Resets 4:30pm (…)": the next such moment, local time.
+export function resetTime(line, now = new Date()) {
+  const m = /^Resets\s+(?:([A-Za-z]{3})[a-z]*\s+(\d{1,2}),?\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i.exec(line ?? "");
+  if (!m) return null;
+  const hour = (Number(m[3]) % 12) + (m[5].toLowerCase() === "pm" ? 12 : 0);
+  const month = m[1] ? MONTHS.indexOf(m[1].toLowerCase()) : now.getMonth();
+  if (month < 0) return null;
+  const at = new Date(now.getFullYear(), month, m[2] ? Number(m[2]) : now.getDate(), hour, Number(m[4] ?? 0));
+  // A date long gone is next year's; a time already past today is tomorrow's.
+  if (m[1] && at.getTime() < now.getTime() - DAY) at.setFullYear(at.getFullYear() + 1);
+  else if (!m[1] && at.getTime() <= now.getTime()) at.setDate(at.getDate() + 1);
+  return at.getTime();
+}
+
+// The Usage tab as limits: each is a name, a bar ending in "N% used", then "Resets …".
+export function statusLimits(screen, now = new Date()) {
+  const lines = String(screen ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const limits = [];
+  lines.forEach((line, i) => {
+    const used = /(\d+(?:\.\d+)?)%\s+used/.exec(line);
+    if (!used) return;
+    const name = line.slice(0, used.index).replace(/[\u2580-\u259f\s]+$/u, "").trim() || lines[i - 1] || "";
+    const model = /^Current week \((.+)\)$/i.exec(name)?.[1];
+    const [key, label] = /^Current session/i.test(name) ? ["session", "5h"]
+      : model && !/^all models$/i.test(model) ? [`week:${model}`, model]
+      : /^Current week/i.test(name) ? ["week", "Week"] : [name, name];
+    const percent = Number(used[1]);
+    const resets = /^Resets\b/i.test(lines[i + 1] ?? "") ? resetTime(lines[i + 1], now) : null;
+    limits.push({ key, label, percent: clamp(percent), severity: severityOf(percent, null), resetsAt: resets });
+  });
+  return limits;
+}
+
+// A folder Claude already trusts under this computer's settings: this window's projects first.
+async function trustedFolder() {
+  const projects = (await readJson(`${slash(home())}/.claude.json`))?.projects ?? {};
+  const norm = (path) => slash(path).replace(/\/+$/, "").toLowerCase();
+  // Claude keys a folder as it writes it now, "C:/x/y": a key with backslashes is from an older
+  // Claude and no longer matches, so opening Claude there would ask again.
+  const trusted = new Map(Object.entries(projects).filter(([path, v]) => v?.hasTrustDialogAccepted && !path.includes("\\")).map(([path]) => [norm(path), path]));
+  const mine = spaces().filter((s) => !s.machine && s.folder).map((s) => trusted.get(norm(s.folder))).filter(Boolean);
+  for (const path of [...mine, ...trusted.values()]) {
+    try { if (await exists(path)) return path; } catch {}
+  }
+  return null;
+}
+
+const screenOf = async (terminal) => { try { return (await hc(["read", terminal])).stdout ?? ""; } catch { return ""; } };
+
+// Polls the hidden screen until `done` says what it shows, or `ms` pass.
+async function waitForScreen(cx, terminal, ms, done) {
+  for (const until = Date.now() + ms; Date.now() < until; ) {
+    await cx.sleep(700);
+    const screen = await screenOf(terminal);
+    const seen = done(screen);
+    if (seen) return { seen, screen };
+  }
+  return { seen: null, screen: await screenOf(terminal) };
+}
+
+const REJECTED = /authentication rejected|\b401\b|invalid (api key|bearer|token)|token (has )?(expired|been revoked)|please run \/login/i;
+
+async function checkToken(id, before, cx) {
+  const kept = { limits: before?.limits ?? [], at: before?.at ?? null };
+  const cwd = await trustedFolder();
+  if (!cwd) return { ...kept, state: "error", message: "Open Claude once in a project and trust it: the check runs there" };
+  let terminal;
+  try {
+    terminal = await runAsAccount(id, PROBE_ARGV, { cwd, labels: { [PROBE_LABEL]: "1" } });
+  } catch (error) {
+    return { ...kept, state: "error", message: String(error?.message ?? error) };
+  }
+  try {
+    const ready = await waitForScreen(cx, terminal, 30_000, (screen) =>
+      (/trust this folder/i.test(screen) && "trust") || (REJECTED.test(screen) && "rejected") || (/^\s*❯/m.test(screen) && "ready"));
+    if (ready.seen === "trust") return { ...kept, state: "error", message: "Claude asked to trust the folder it was opened in" };
+    if (!ready.seen) return { ...kept, state: "error", message: "Claude didn't start in time" };
+    await hc(["send", terminal, "/status"]);
+    await cx.sleep(1200);
+    // /status opens on its Status tab; Usage is two to the right.
+    await hc(["keys", terminal, "right"]);
+    await cx.sleep(300);
+    await hc(["keys", terminal, "right"]);
+    const usage = await waitForScreen(cx, terminal, 20_000, (screen) =>
+      (/%\s+used/.test(screen) && "limits") || (/No usage limits to show/i.test(screen) && "none"));
+    const tabs = usage.screen.search(/Settings\s+Status/);
+    const limits = usage.seen === "limits" ? statusLimits(tabs < 0 ? usage.screen : usage.screen.slice(tabs)) : [];
+    if (limits.length) return { state: "ok", at: Date.now(), limits };
+    if (ready.seen === "rejected" || REJECTED.test(usage.screen)) return { ...kept, state: "rejected" };
+    if (usage.seen === "none") return { ...kept, state: "no-usage" };
+    return { ...kept, state: "error", message: "Claude's /status showed no limits" };
+  } finally {
+    try { await hc(["kill", terminal]); } catch {}
+    try { await hc(["rm", terminal]); } catch {}
+  }
+}
+
 // Who a login is and how much of its limits is used. `before`: the last
 // reading, kept where a new one can't be had. Nothing here renews a login:
 // Claude Code does, whenever it runs under that account.
@@ -243,18 +354,27 @@ function askFoot(what) {
 // Asks about this computer's login and every signed-in account whose reading
 // is older than `maxAge`. One request each (two the first time and once a
 // day), none for token accounts, and never from render.
-async function refreshInfo(maxAge) {
+async function refreshInfo(maxAge, cx, only = null) {
   if (refreshing) return;
   refreshing = true;
   try {
-    for (const id of [SYSTEM, ...accountList().filter((a) => a.kind === "login").map((a) => a.id)]) {
+    for (const id of only ? [] : [SYSTEM, ...accountList().filter((a) => a.kind === "login").map((a) => a.id)]) {
       const before = accountInfo()[id];
       if (before?.checkedAt && Date.now() - before.checkedAt < maxAge) continue;
       let after;
       try { after = await inspect(targetOf(id), before); } catch (error) { after = { ...before, state: "error", message: String(error?.message ?? error) }; }
       setShared(INFO_KEY, { ...accountInfo(), [id]: { ...after, checkedAt: Date.now() } });
     }
-    const logins = new Set(accountList().filter((a) => a.kind === "login").map((a) => a.id));
+    const tokenAge = only ? 0 : maxAge <= OPEN_REFRESH_MS ? TOKEN_OPEN_REFRESH_MS : TOKEN_REFRESH_MS;
+    for (const id of accountList().filter((a) => a.kind === "token" && (!only || a.id === only)).map((a) => a.id)) {
+      const before = accountInfo()[id];
+      if (before?.checkedAt && Date.now() - before.checkedAt < tokenAge) continue;
+      setShared(INFO_KEY, { ...accountInfo(), [id]: { ...before, state: "checking" } });
+      let after;
+      try { after = await checkToken(id, before, cx); } catch (error) { after = { ...before, state: "error", message: String(error?.message ?? error) }; }
+      setShared(INFO_KEY, { ...accountInfo(), [id]: { ...after, checkedAt: Date.now() } });
+    }
+    const logins = new Set(accountList().map((a) => a.id));
     const info = accountInfo();
     if (Object.keys(info).some((id) => id !== SYSTEM && !logins.has(id))) setShared(INFO_KEY, Object.fromEntries(Object.entries(info).filter(([id]) => id === SYSTEM || logins.has(id))));
   } finally {
@@ -272,7 +392,7 @@ export function describe(id, accounts = accountList(), info = accountInfo()) {
   if (id === SYSTEM) return { id, kind: "system", title: mine.email ?? "This computer", detail: mine.email ? "This computer" : null, ...read };
   const account = accounts.find((a) => a.id === id);
   if (!account) return { id, kind: "missing", title: "Removed account", detail: null, plan: null, limits: [], state: null, at: null, endsAt: null, message: null };
-  if (account.kind === "token") return { id, kind: "token", title: account.label, detail: account.email, plan: "Token", limits: [], state: null, at: null, endsAt: null, message: null };
+  if (account.kind === "token") return { id, kind: "token", title: account.label, detail: account.email, ...read, plan: "Token", endsAt: null };
   const email = mine.email ?? account.email;
   const named = Boolean(email) && account.label !== email;
   return { id, kind: "login", title: named ? account.label : email ?? account.label, detail: named ? email : null, ...read };
@@ -304,8 +424,16 @@ const endsSoon = (d) => Boolean(d.endsAt) && d.endsAt - Date.now() < 5 * DAY;
 // Why an account shows no usage, or usage that isn't of now, in a few words.
 function usageNote(d) {
   const last = d.at ? `Usage from ${spanText(Date.now() - d.at)} ago` : null;
-  switch (d.kind === "token" ? "token" : d.kind === "missing" ? "missing" : d.state) {
-    case "token": return "A setup-token can't show its email or limits: sign in to see them";
+  if (d.kind === "token") {
+    switch (d.state) {
+      case "ok": return d.limits.length ? null : "Claude's /status shows no limits for it";
+      case "rejected": return "Anthropic rejects this token: it may be revoked or mistyped";
+      case "no-usage": return "Claude's /status shows no limits for it";
+      case "error": return [d.at ? `Limits from ${spanText(Date.now() - d.at)} ago` : null, d.message].filter(Boolean).join(" · ") || null;
+      default: return "Checking with Claude…";
+    }
+  }
+  switch (d.kind === "missing" ? "missing" : d.state) {
     case "missing": return "Pick another account for what uses this one";
     case "signed-out": return d.kind === "system" ? "Claude isn't signed in on this computer" : "Signed out";
     case "ended": return "This sign-in has ended";
@@ -568,7 +696,7 @@ function rowNotes(d, running) {
 function rowHeight(d, running) {
   const { note, used } = rowNotes(d, running);
   // A login that hasn't been read yet gets its three limits in a moment.
-  const limits = d.limits.length || (d.kind !== "token" && d.kind !== "missing" && !d.state ? 3 : 0);
+  const limits = d.limits.length || (d.kind !== "missing" && !d.state ? (d.kind === "token" ? 1 : 3) : 0);
   const lines = [d.detail, note, used].filter(Boolean).length;
   const actions = d.kind === "system" ? 0 : 1;
   return ROW.pad + ROW.title + lines * ROW.line + limits * ROW.limit + actions * ROW.actions + (lines + limits + actions) * ROW.gap;
@@ -712,12 +840,11 @@ export class AccountsPanel {
         .child(limitBar(t, l, 104))
         .child(div().w(30).flex_none().text_color(l.severity === "normal" ? t.muted : t.blocked).child(`${Math.round(l.percent)}%`))
         .child(div().flex_1().min_w(0).truncate().child(l.resetsAt ? `resets in ${spanText(l.resetsAt - Date.now())}` : ""))))
-      .when(Boolean(note), (el) => el.child(line(note, unusable || d.state === "ended" || d.state === "signed-out" ? t.blocked : t.dim)))
+      .when(Boolean(note), (el) => el.child(line(note, unusable || d.state === "ended" || d.state === "signed-out" || d.state === "rejected" ? t.blocked : t.dim)))
       .when(Boolean(used), (el) => el.child(line(used)))
       .when(Boolean(account), (el) => el.child(h_flex().h(ROW.actions).flex_none().pl(16).gap(2).items_center()
         .when(again, (row) => row.child(this.action(t, `account-again-${d.id}`, "Sign in again", (cx) => this.open("signin", cx, { email: d.detail ?? (EMAIL.test(d.title) ? d.title : "") }))))
-        // A token can't show its limits; the same account signed in can.
-        .when(d.kind === "token" && this.confirming !== d.id, (row) => row.child(this.action(t, `account-signin-${d.id}`, "Sign in to see limits", (cx) => this.open("signin", cx, { email: d.detail ?? "" }))))
+        .when(d.kind === "token" && this.confirming !== d.id && d.state !== "checking", (row) => row.child(this.action(t, `account-check-${d.id}`, "Check", () => askFoot({ check: { id: d.id } }))))
         .when(this.confirming !== d.id, (row) => row
           .child(this.action(t, `account-edit-${d.id}`, "Rename", (cx) => this.open("edit", cx, account)))
           .child(this.action(t, `account-remove-${d.id}`, "Remove", (cx) => this.remove(account, cx))))
@@ -866,6 +993,7 @@ export class AccountsFoot {
     if (!persist || checking()) return;
     this.nextRefresh = 0;
     this.continuing = null; // a session being restarted under another account
+    this.checks = new Set(); // token accounts to check now, when no refresh runs
     cx.spawn(async () => {
       await importOldList();
       await sweepFolders();
@@ -887,10 +1015,16 @@ export class AccountsFoot {
       });
       settleContinue(this);
       if (shared(SIGNIN_KEY) && !settling) cx.spawn(async () => { await settleSignIn(); });
+      if (todo?.check?.id) this.checks.add(todo.check.id);
+      if (this.checks.size && !refreshing) {
+        const [id] = this.checks;
+        this.checks.delete(id);
+        cx.spawn(async (cx) => { await refreshInfo(0, cx, id); });
+      }
       if (!todo?.refresh && Date.now() < this.nextRefresh) return;
       this.nextRefresh = Date.now() + MINUTE;
-      cx.spawn(async () => {
-        await refreshInfo(todo?.refresh ? Number(todo.refresh.maxAge) || 0 : REFRESH_MS);
+      cx.spawn(async (cx) => {
+        await refreshInfo(todo?.refresh ? Number(todo.refresh.maxAge) || 0 : REFRESH_MS, cx);
         if (accountList().some((a) => a.kind === "login")) await checkLoginFolders();
       });
     });
