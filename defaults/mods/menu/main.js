@@ -18,6 +18,36 @@ function groupPath(tree, id) {
   return names.join(" / ");
 }
 
+// "Continue as <account>": a Claude session in a pane starts again, the same conversation,
+// under another account (the sidebar's foot does it: this popup closes at once). One item
+// per account but the one it runs under, each with its fullest limit.
+function claudePane(tab, pane) {
+  const all = terminals();
+  const claude = (p) => {
+    const t = p.terminal && all.find((k) => k.address === p.terminal);
+    return t && /^claude(\.exe)?$/i.test(t.foreground?.name ?? "") ? { pane: p.pane, account: t.labels?.["herdr.account"] || "system" } : null;
+  };
+  const list = panes().filter((p) => (pane ? p.pane === pane : p.tab === tab));
+  return claude(list.find((p) => p.focused) ?? {}) ?? list.map(claude).find(Boolean) ?? null;
+}
+
+function continueItems(found) {
+  if (!found) return [];
+  const info = shared("account.info") ?? {};
+  const fullest = (id) => {
+    const limits = (info[id]?.limits ?? []).filter((l) => l.resetsAt === null || l.resetsAt > Date.now());
+    const top = limits.reduce((top, l) => (top === null || l.percent > top.percent ? l : top), null);
+    return top ? `${Math.round(top.percent)}%` : "";
+  };
+  const list = (Array.isArray(shared("account.list")) ? shared("account.list") : []).filter((a) => a && typeof a.id === "string");
+  const accounts = [
+    { id: "system", title: info.system?.email ?? "this computer's login" },
+    ...list.map((a) => ({ id: a.id, title: a.label || info[a.id]?.email || a.email || "Claude account" })),
+  ];
+  return accounts.filter((a) => a.id !== found.account)
+    .map((a) => [`Continue as ${a.title}`, "account.continue", { pane: found.pane, account: a.id }, fullest(a.id)]);
+}
+
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
@@ -63,6 +93,7 @@ function items(p, git) {
             ]
           : []),
         ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: term.address }]] : []),
+        ...(inTab ? continueItems(claudePane(null, tg.pane)) : []),
         ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
       ];
     }
@@ -70,6 +101,7 @@ function items(p, git) {
       return [
         ["Rename", "tab.rename", { id: tg.id }],
         ["New tab", "tab.new", { space: tg.space }],
+        ...continueItems(claudePane(tg.id, null)),
         ["Close", "tab.close", { id: tg.id }],
       ];
     case "space": {
@@ -99,7 +131,7 @@ function items(p, git) {
 }
 
 function menuIcon(command, args) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
+  const name = command === "account.continue" ? "layers" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -192,6 +224,8 @@ export default class Menu extends View {
       const groups = { ...(shared(GROUPS_KEY) ?? {}) };
       for (const [id, gid] of Object.entries(groups)) if (gid === dead) delete groups[id];
       setShared(GROUPS_KEY, groups);
+    } else if (it[1] === "account.continue") {
+      setShared("account.todo", { ...(shared("account.todo") ?? {}), continue: it[2] });
     } else run(it[1], it[2]);
   }
 
@@ -217,7 +251,7 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme") || (it[1] === "account.continue" && list[i - 1][1] !== "account.continue")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
             .h(31)
@@ -231,8 +265,8 @@ export default class Menu extends View {
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.choose(i, cx))
             .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
-            .child(div().flex_1().child(it[0]))
-            .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),
+            .child(div().flex_1().min_w(0).truncate().child(it[0]))
+            .child(div().text_size(11).text_color(t.dim).child(it[3] ?? shortcut(it[1], it[2])))),
         ),
       );
   }

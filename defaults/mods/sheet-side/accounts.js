@@ -25,7 +25,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import {
   accountSecretDelete, accountSecretGet, accountSecretSet, agents, appHome, checking, closeOverlay, exec, hc, home, notify, openOverlay,
-  props, readTextFile, run, setShared, shared, terminals, window,
+  panes, props, readTextFile, run, setShared, shared, terminals, window,
 } from "herdr";
 import { exists, mkdir, readdir, rmdir, unlink } from "fs/promises";
 
@@ -35,7 +35,7 @@ const GLOBAL_KEY = "account.global"; // the account for every terminal; unset: S
 const GROUPS_KEY = "account.groups"; // { [group id]: account id or SYSTEM }
 const INFO_KEY = "account.info"; // { [account id]: what Anthropic last said about it }
 const SIGNIN_KEY = "account.signin"; // the sign-in in flight: { id, terminal, overlay }
-const TODO_KEY = "account.todo"; // what the list asks of the foot: { signin: { email }, refresh: { at, maxAge } }
+const TODO_KEY = "account.todo"; // what the list asks of the foot: { signin: { email }, refresh: { at, maxAge }, continue: { pane, account } }
 const FOLDERS_KEY = "account.login_folders"; // { version, ok, at }: see checkLoginFolders
 const TREE_KEY = "project.group_tree";
 
@@ -305,7 +305,7 @@ const endsSoon = (d) => Boolean(d.endsAt) && d.endsAt - Date.now() < 5 * DAY;
 function usageNote(d) {
   const last = d.at ? `Usage from ${spanText(Date.now() - d.at)} ago` : null;
   switch (d.kind === "token" ? "token" : d.kind === "missing" ? "missing" : d.state) {
-    case "token": return "A setup-token can't read its email or usage";
+    case "token": return "A setup-token can't show its email or limits: sign in to see them";
     case "missing": return "Pick another account for what uses this one";
     case "signed-out": return d.kind === "system" ? "Claude isn't signed in on this computer" : "Signed out";
     case "ended": return "This sign-in has ended";
@@ -716,6 +716,8 @@ export class AccountsPanel {
       .when(Boolean(used), (el) => el.child(line(used)))
       .when(Boolean(account), (el) => el.child(h_flex().h(ROW.actions).flex_none().pl(16).gap(2).items_center()
         .when(again, (row) => row.child(this.action(t, `account-again-${d.id}`, "Sign in again", (cx) => this.open("signin", cx, { email: d.detail ?? (EMAIL.test(d.title) ? d.title : "") }))))
+        // A token can't show its limits; the same account signed in can.
+        .when(d.kind === "token" && this.confirming !== d.id, (row) => row.child(this.action(t, `account-signin-${d.id}`, "Sign in to see limits", (cx) => this.open("signin", cx, { email: d.detail ?? "" }))))
         .when(this.confirming !== d.id, (row) => row
           .child(this.action(t, `account-edit-${d.id}`, "Rename", (cx) => this.open("edit", cx, account)))
           .child(this.action(t, `account-remove-${d.id}`, "Remove", (cx) => this.remove(account, cx))))
@@ -797,11 +799,73 @@ export class AccountsPanel {
 // Does what must finish whether or not the list is open: keeps the readings
 // fresh while the window is shown, and starts and finishes a sign-in. One
 // timer, whose tick reads two shared values unless something is due.
+// ---- Going on with a Claude session under another account ----
+
+// Flags a Claude session was started with that a restart keeps; the session it
+// named (--resume, --continue, --session-id), print mode and its first message
+// are left behind.
+const KEPT_FLAGS = new Set(["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--verbose", "--ide", "--chrome", "--no-chrome", "--strict-mcp-config"]);
+const KEPT_VALUES = new Set(["--model", "--permission-mode", "--plugin-dir", "--add-dir", "--mcp-config", "--settings", "--setting-sources", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools", "--append-system-prompt", "--fallback-model", "--agent", "--effort"]);
+
+export function keptFlags(argv) {
+  const at = argv.findIndex((a) => /(^|[\\/])claude(\.exe)?$/i.test(a) || /claude-code/i.test(a));
+  const args = argv.slice(at + 1);
+  const kept = [];
+  for (let i = 0; i < args.length; i++) {
+    const [name, value] = args[i].split(/=(.*)/s);
+    if (KEPT_FLAGS.has(name)) kept.push(args[i]);
+    else if (KEPT_VALUES.has(name)) {
+      if (value !== undefined) kept.push(args[i]);
+      else if (i + 1 < args.length) kept.push(args[i], args[++i]);
+    }
+  }
+  return kept;
+}
+
+// The Claude session running in a pane: its process (the terminal's program in front) and the
+// session id Claude Code keeps for that process in ~/.claude/sessions/<pid>.json.
+export function claudeInPane(pane) {
+  const info = panes().find((p) => p.pane === pane);
+  const terminal = info?.terminal && terminals().find((t) => t.address === info.terminal);
+  const program = terminal?.foreground;
+  if (!program?.pid || !/^claude(\.exe)?$/i.test(program.name ?? "")) return null;
+  return { pane, tab: info.tab, terminal, program, account: terminal.labels?.["herdr.account"] || SYSTEM };
+}
+
+async function continueAs({ pane, account }, foot) {
+  const found = claudeInPane(pane);
+  if (!found) throw new Error("No Claude session runs in that pane any more.");
+  const session = await readJson(`${slash(home())}/.claude/sessions/${found.program.pid}.json`);
+  const id = session?.sessionId;
+  if (typeof id !== "string" || !/^[0-9a-f-]{36}$/i.test(id)) throw new Error("Claude hasn't saved this session yet: send it a message first.");
+  const agent = ["claude", ...keptFlags(found.program.argv ?? []), "--resume", id];
+  foot.continuing = { pane, tab: found.tab, before: new Set(panes().map((p) => p.pane)), until: Date.now() + 8000, account };
+  // Beside the old pane first, so the tab never empties; the old one closes once the new one shows.
+  run("pane.split", { pane, direction: "right", agent, account: account ?? SYSTEM });
+}
+
+// Each tick while a restart is under way: close the old pane once the new one is there.
+function settleContinue(foot) {
+  const job = foot.continuing;
+  if (!job) return;
+  const fresh = panes().find((p) => p.tab === job.tab && !job.before.has(p.pane));
+  if (fresh) {
+    foot.continuing = null;
+    run("pane.close", { pane: job.pane });
+    run("pane.focus", { pane: fresh.pane });
+    notify({ title: `Continuing as ${describe(job.account ?? SYSTEM).title}`, body: "The same conversation, under this account: send a message to go on.", level: "info", timeout: 5000 });
+  } else if (Date.now() > job.until) {
+    foot.continuing = null;
+    notify({ title: "Could not continue under the other account", body: "The new pane didn't open; the session goes on where it was.", level: "error" });
+  }
+}
+
 export class AccountsFoot {
   constructor(cx, persist) {
     // `herdr-app check` runs init for real: it must not import, delete or ask anything.
     if (!persist || checking()) return;
     this.nextRefresh = 0;
+    this.continuing = null; // a session being restarted under another account
     cx.spawn(async () => {
       await importOldList();
       await sweepFolders();
@@ -816,6 +880,12 @@ export class AccountsFoot {
           notify({ title: "Could not start the Claude sign-in", body: String(error?.message ?? error), level: "error" });
         }
       });
+      if (todo?.continue && !this.continuing) cx.spawn(async () => {
+        try { await continueAs(todo.continue, this); } catch (error) {
+          notify({ title: "Could not continue under the other account", body: String(error?.message ?? error), level: "error" });
+        }
+      });
+      settleContinue(this);
       if (shared(SIGNIN_KEY) && !settling) cx.spawn(async () => { await settleSignIn(); });
       if (!todo?.refresh && Date.now() < this.nextRefresh) return;
       this.nextRefresh = Date.now() + MINUTE;
