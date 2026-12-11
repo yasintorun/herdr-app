@@ -37,7 +37,7 @@ const NAMED = [
   ...["left", "right", "up", "down"].map((d) => ["pane.swap", { direction: d }, "Pane", `Swap pane ${d}`, "move"]),
   ["space.new", {}, "Project", "New project", "workspace"],
   ["space.rename", {}, "Project", "Rename project", "workspace"],
-  ["space.close", {}, "Project", "Close project", "workspace kill"],
+  ["space.close", {}, "Project", "Delete project", "workspace kill close remove"],
   ["space.next", {}, "Project", "Next project", "workspace"],
   ["space.prev", {}, "Project", "Previous project", "workspace"],
   ["layout.switch", {}, "Layout", "Next layout", "look switch"],

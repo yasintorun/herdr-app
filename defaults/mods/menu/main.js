@@ -113,7 +113,7 @@ function items(p, git) {
         ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
         ...tree.map((g) => [`Move to ${groupPath(tree, g.id)}`, "group.move", { id: tg.id, group: g.id }]),
         ...(inGroup ? [["Remove from group", "group.move", { id: tg.id, group: null }]] : []),
-        ["Close", "space.close", { id: tg.id }],
+        ["Delete project…", "space.close", { id: tg.id }],
       ];
     }
     case "group":

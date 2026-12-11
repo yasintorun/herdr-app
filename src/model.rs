@@ -409,9 +409,9 @@ impl Model {
         Ok(())
     }
 
-    /// Removes a pane. Returns what else closed: the tab, and the space if it was its last.
-    pub fn remove_pane(&mut self, pane_id: &str) -> (bool, bool) {
-        let Some(c) = self.tab_of_mut(pane_id) else { return (false, false) };
+    /// Removes a pane. Returns whether its tab closed with it (it was the tab's last).
+    pub fn remove_pane(&mut self, pane_id: &str) -> bool {
+        let Some(c) = self.tab_of_mut(pane_id) else { return false };
         c.root.remove(pane_id);
         // One pane left is all there is to show: the zoom ends with the split.
         if c.zoomed.as_deref() == Some(pane_id) || c.root.panes().len() < 2 {
@@ -425,16 +425,18 @@ impl Model {
                 c.before.retain(|p| here.contains(p));
                 c.focused = c.before.pop().or_else(|| here.first().cloned());
             }
-            return (false, false);
+            return false;
         }
         let id = c.id.clone();
-        let (_, space_closed) = self.remove_tab(&id);
-        (true, space_closed)
+        self.remove_tab(&id);
+        true
     }
 
     /// Removes a tab. Returns its terminal addresses and whether its space closed.
-    pub fn remove_tab(&mut self, ctx: &str) -> (Vec<String>, bool) {
-        let Some(pi) = self.spaces.iter().position(|p| p.tab(ctx).is_some()) else { return (vec![], false) };
+    /// Its space stays, with no tab when this was the last: only space.close removes a
+    /// space, so closing tabs or programs ending never takes a project away.
+    pub fn remove_tab(&mut self, ctx: &str) -> Vec<String> {
+        let Some(pi) = self.spaces.iter().position(|p| p.tab(ctx).is_some()) else { return vec![] };
         let p = &mut self.spaces[pi];
         let ci = p.tabs.iter().position(|c| c.id == ctx).unwrap();
         let removed = p.tabs.remove(ci);
@@ -442,12 +444,7 @@ impl Model {
             // The tab that slides into the slot, or the last one.
             p.active = p.tabs.get(ci).or(p.tabs.last()).map(|c| c.id.clone());
         }
-        let closed = p.tabs.is_empty();
-        if closed {
-            let id = p.id.clone();
-            self.remove_space(&id);
-        }
-        (addresses(&removed.root), closed)
+        addresses(&removed.root)
     }
 
     /// Removes a space (remembered in `recent`). Returns its terminal addresses.
@@ -874,18 +871,23 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_last_pane_closes_tab_then_space_and_remembers_it() {
+    fn closing_the_last_pane_closes_its_tab_but_never_the_space() {
         let mut m = model_with_one();
         m.add_tab("p1", Tab::new("c2", "docs", "x2", "t2"));
         m.add_space("p2", "web", "/src/web", Tab::new("c3", "deploy", "x3", "t3"));
         assert_eq!(m.active.as_deref(), Some("p2"));
-        assert_eq!(m.remove_pane("x3"), (true, true));
-        assert_eq!(m.active.as_deref(), Some("p1"));
+        // Its last tab goes; the project stays, shown and empty, until space.close.
+        assert!(m.remove_pane("x3"));
+        assert_eq!(m.active.as_deref(), Some("p2"));
+        assert!(m.space("p2").unwrap().tabs.is_empty());
+        assert!(m.active_tab().is_none());
+        assert!(m.recent.is_empty());
+        // A tab closes with its last pane while the space has another.
+        assert!(m.remove_pane("x2"));
+        assert_eq!(m.space("p1").unwrap().active_tab().map(|c| c.id.as_str()), Some("c1"));
+        // Closing the space remembers it; opening it again takes it off the recent list.
+        m.remove_space("p2");
         assert_eq!(m.recent, [Recent { name: "web".into(), folder: "/src/web".into() }]);
-        // A tab closes with its last pane; the space stays while it has another.
-        assert_eq!(m.remove_pane("x2"), (true, false));
-        assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c1"));
-        // Opening it again takes it off the recent list.
         m.add_space("p4", "web", "/src/web", Tab::new("c4", "x", "x4", "t4"));
         assert!(m.recent.is_empty());
     }
@@ -901,7 +903,7 @@ mod tests {
         // It has no terminal: nothing to restart or kill, and the tab survives
         // its terminal pane closing.
         assert_eq!(m.address_of("x2"), None);
-        assert_eq!(m.remove_pane("x1"), (false, false));
+        assert!(!m.remove_pane("x1"));
         assert_eq!(m.tab("c1").unwrap().root.panes().len(), 1);
     }
 
@@ -1025,7 +1027,7 @@ mod tests {
         let mut m = model_with_one();
         assert!(m.split("x1", Axis::Row, "x9", "t9"));
         assert_eq!(m.focused_pane().as_deref(), Some("x9"));
-        assert_eq!(m.remove_pane("x9"), (false, false));
+        assert!(!m.remove_pane("x9"));
         assert_eq!(m.focused_pane().as_deref(), Some("x1"));
         // The arrangement keeps the tab's id with one pane left.
         assert_eq!(m.active_tab().unwrap().root.id, "c1");

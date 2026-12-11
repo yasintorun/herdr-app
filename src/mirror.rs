@@ -281,10 +281,12 @@ mod tests {
         m.focus_pane("p");
         doc.replace(&mut m, None);
         assert_eq!(m.focused_pane().as_deref(), Some("p"));
+        // Its only tab closed elsewhere: the space stays, with nothing to focus.
         let mut other = model();
         other.remove_pane("p");
         Document::capture(&other, None).replace(&mut m, None);
-        assert!(m.active_space().is_none());
+        assert!(m.active_space().is_some_and(|s| s.tabs.is_empty()));
+        assert!(m.focused_pane().is_none());
     }
     #[test]
     fn late_remote_load_restores_only_that_machines_view() {

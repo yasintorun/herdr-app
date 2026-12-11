@@ -151,7 +151,7 @@ export class SidebarMenu {
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
       ...tree.map((g) => moveTo(`Move to ${groupPath(tree, g.id)}`, g.id)),
       ...(inGroup ? [moveTo("Remove from group", null)] : []),
-      { ...command("Close", "x", "space.close"), separated: true },
+      { ...command("Delete project…", "x", "space.close"), separated: true },
     ];
   }
 

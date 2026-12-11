@@ -3661,8 +3661,8 @@ impl AppWindow {
                         return self.fail("space.close ends its terminals: pass confirmed: true");
                     }
                     let panes: usize = p.tabs.iter().map(|c| c.root.panes().len()).sum();
-                    let detail = format!("{} \u{2014} {} tabs, {} terminals", self.model.space_name(p, &home()), p.tabs.len(), panes);
-                    self.confirm("Close space?", &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
+                    let detail = format!("{} \u{2014} {} tabs, {} terminals. Its terminals end; the folder and its files stay.", self.model.space_name(p, &home()), p.tabs.len(), panes);
+                    self.confirm("Delete this project?", &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
                     return;
                 }
                 let addrs = self.model.remove_space(&id);
@@ -3705,14 +3705,9 @@ impl AppWindow {
             }
             "tab.close" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to close") };
-                let Some(p) = self.model.space_of(&id) else { return self.fail(format!("no tab {id:?}")) };
-                // The last tab takes its space with it: ask like closing the space.
-                if p.tabs.len() == 1 {
-                    let mut args = json!({ "id": p.id });
-                    args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
-                    return self.dispatch("space.close", &args, person, window, cx);
-                }
-                let (addrs, _) = self.model.remove_tab(&id);
+                if self.model.space_of(&id).is_none() { return self.fail(format!("no tab {id:?}")) }
+                // Even its space's last: the project stays, empty, until space.close.
+                let addrs = self.model.remove_tab(&id);
                 self.close_terminals(addrs, cx);
             }
             "tab.rename" => {
@@ -5381,11 +5376,21 @@ impl AppWindow {
                     }
                     None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
                     None => {
-                        let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
-                            .map_or_else(
+                        // A project whose tabs are all closed stays, empty, until it is deleted.
+                        let empty = self.model.active_space().map(|p| self.model.space_name(p, &home()));
+                        let shortcut = |wanted: &str| crate::keys::listing().into_iter()
+                            .find(|(section, _, action)| section == "global" && action == wanted)
+                            .map(|(_, key, _)| crate::keys::shortcut_label(&key));
+                        let (title, hint) = match &empty {
+                            Some(name) => ("No tabs open".to_owned(), match shortcut("tab.new") {
+                                Some(key) => format!("{name} stays here until you delete it. Press {key} or start one below."),
+                                None => format!("{name} stays here until you delete it. Start a tab below."),
+                            }),
+                            None => ("No space open".to_owned(), shortcut("space.new").map_or_else(
                                 || "A space keeps a folder, its terminals, and its agents together.".into(),
-                                |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
-                            );
+                                |key| format!("Press {key} to create a space."),
+                            )),
+                        };
                         let surface = c("surface");
                         let opacity = settings::get().terminal_opacity;
                         let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
@@ -5395,8 +5400,14 @@ impl AppWindow {
                                 .p(settings::z(12.0)).text_center().whitespace_normal()
                                 .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
                                 .child(div().text_size(settings::z(16.0)).font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c("foreground")).child("No space open"))
-                                .child(div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint)))
+                                    .text_color(c("foreground")).child(title))
+                                .child(div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint))
+                                .when(empty.is_some(), |d| d.child(div().id("empty-space-new-tab").mt(settings::z(6.0))
+                                    .px(settings::z(14.0)).py(settings::z(6.0)).rounded(settings::z(8.0))
+                                    .bg(c("solid")).text_color(c("solid_foreground")).text_size(settings::z(13.0))
+                                    .cursor_pointer().hover(|s| s.opacity(0.88))
+                                    .on_click(cx.listener(|this, _, w, cx| this.run("tab.new", json!({}), w, cx)))
+                                    .child("New tab"))))
                             .into_any_element()
                     }
                 };
