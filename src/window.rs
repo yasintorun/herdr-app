@@ -458,6 +458,8 @@ struct TerminalLaunch {
     cwd: String,
     follow: bool,
     size: Option<(u16, u16)>,
+    /// The Claude account asked for this one terminal (an id, or "system"); None: the project's.
+    account: Option<String>,
 }
 
 #[derive(Default, PartialEq)]
@@ -2935,8 +2937,9 @@ impl AppWindow {
         let display = crate::terminal::initial_display(window);
         let name = name.to_owned();
         self.pending_launches.insert(launch.pane.clone());
-        // The Claude account of this project's group, else the global one (shared state: read here, on the UI thread).
-        let account = crate::accounts::Choice::read(mods::shared).account_for(&launch.space).map(str::to_owned);
+        // The account this launch asked for, else the one of its project's group, else the global
+        // one (shared state: read here, on the UI thread).
+        let account = crate::accounts::Choice::read(mods::shared).account_with(launch.account.as_deref(), &launch.space);
         let job = cx.background_executor().spawn(async move {
             let on = launch.machine.as_deref();
             let argv = launch.argv.as_deref().unwrap_or_default();
@@ -3111,7 +3114,7 @@ impl AppWindow {
                 tab_name: ctx_name.unwrap_or_default().trim().to_owned(),
             },
             argv: Self::agent_argv(argv, task, on),
-            machine, space, tab: ctx, pane, focus, cwd: folder, follow, size,
+            machine, space, tab: ctx, pane, focus, cwd: folder, follow, size, account: None,
         }
     }
 
@@ -3129,7 +3132,7 @@ impl AppWindow {
         Ok(TerminalLaunch {
             target: LaunchTarget::Tab { name: name.trim().to_owned() },
             argv: Self::agent_argv(argv, task, on.as_deref()),
-            machine: on, space, tab: ctx, pane, focus, cwd: folder, follow, size,
+            machine: on, space, tab: ctx, pane, focus, cwd: folder, follow, size, account: None,
         })
     }
 
@@ -3163,7 +3166,7 @@ impl AppWindow {
         address.and_then(|a| a.split_once('/').map(|(m, _)| m.to_owned())).or_else(|| self.machine_of(space))
     }
 
-    fn prepare_split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, folder: Option<String>, window: &Window) -> Result<TerminalLaunch, String> {
+    fn prepare_split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, agent: Option<Vec<String>>, folder: Option<String>, window: &Window) -> Result<TerminalLaunch, String> {
         let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
         let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else { return Err(format!("no pane {target:?}")) };
         let (space, ctx, fallback) = (p.id.clone(), c.id.clone(), p.folder.clone());
@@ -3173,13 +3176,15 @@ impl AppWindow {
         // A split stays on the machine of the pane it splits (else its space's).
         let on = self.split_machine(target_addr.as_deref(), &space);
         let new = self.model.fresh_id_on("p", on.as_deref());
+        // An agent runs in a shell that stays when it exits, as in a new tab.
+        let argv = argv.or_else(|| Self::agent_argv(agent, None, on.as_deref()));
         let mut root = self.model.tab(&ctx).expect("target tab").root.clone();
         root.split(&target, axis, Node::block(new.clone(), Content::Terminal { terminal: String::new() }), "initial-size".into());
         let size = self.model.active_tab().filter(|tab| tab.id == ctx)
             .and_then(|_| self.initial_size(&root, &new, window));
         Ok(TerminalLaunch {
             target: LaunchTarget::Split { target, axis },
-            machine: on, space, tab: ctx, pane: new, focus: true, argv, cwd, follow, size,
+            machine: on, space, tab: ctx, pane: new, focus: true, argv, cwd, follow, size, account: None,
         })
     }
 
@@ -3567,7 +3572,7 @@ impl AppWindow {
             Self::argv(args),
             Self::arg(args, "task"),
         );
-        let launch = match name {
+        let mut launch = match name {
             "space.new" => {
                 let (title, folder, argv, task) = tab_args();
                 let focus = Self::focus(args).ok_or("space.new focus is true or false")?;
@@ -3585,14 +3590,15 @@ impl AppWindow {
                 }
             }
             "pane.split" if Self::arg(args, "mod").is_none() => {
-                self.prepare_split(Self::owned(args, "pane"), Self::split_axis(args)?, Self::argv(args), None, window)?
+                let agent = args.get("agent").and_then(|v| serde_json::from_value(v.clone()).ok());
+                self.prepare_split(Self::owned(args, "pane"), Self::split_axis(args)?, Self::argv(args), agent, None, window)?
             }
             "terminal.open" => {
                 let folder = Self::owned(args, "folder");
                 let argv = Self::argv(args);
                 match Self::arg(args, "place").unwrap_or("tab") {
-                    "right" => self.prepare_split(None, Axis::Row, argv, folder, window)?,
-                    "down" => self.prepare_split(None, Axis::Column, argv, folder, window)?,
+                    "right" => self.prepare_split(None, Axis::Row, argv, None, folder, window)?,
+                    "down" => self.prepare_split(None, Axis::Column, argv, None, folder, window)?,
                     _ => {
                         let title = Self::arg(args, "name")
                             .or_else(|| argv.as_ref()?.first().map(|p| p.rsplit('/').next().unwrap_or(p)))
@@ -3603,6 +3609,7 @@ impl AppWindow {
             }
             _ => return Ok(None),
         };
+        launch.account = Self::owned(args, "account").filter(|a| !a.is_empty());
         Ok(Some(launch))
     }
 

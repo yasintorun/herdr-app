@@ -60,7 +60,7 @@ Move a space to a position (1 = first).
 
 ## `tab.new`
 
-Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).
+Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new). account: the Claude account its terminal starts under (an id from account.list, or `system` for this computer's login; default: its project's).
 
 | Argument | Required |
 |---|---|
@@ -72,6 +72,7 @@ Make a tab in a space (default: the selected one; name default: none, so it's ca
 | `mod` | no |
 | `props` | no |
 | `focus` | no |
+| `account` | no |
 
 ## `tab.close`
 
@@ -103,13 +104,15 @@ Move a tab (the active one if no id) to a position in its space (1 = first), or 
 
 ## `pane.split`
 
-Split a pane (default: the focused one) "right" or "down" with a new terminal, or with a mod (`mod`, its `props`) beside it.
+Split a pane (default: the focused one) "right" or "down" with a new terminal (argv; or an agent's argv, run in a shell that stays when it exits; account: the Claude account it starts under, an id from account.list or "system", default its project's), or with a mod (`mod`, its `props`) beside it.
 
 | Argument | Required |
 |---|---|
 | `direction` | yes |
 | `pane` | no |
 | `argv` | no |
+| `agent` | no |
+| `account` | no |
 | `mod` | no |
 | `props` | no |
 

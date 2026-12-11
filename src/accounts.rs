@@ -85,6 +85,16 @@ impl Choice {
         }
         self.global.as_ref().and_then(own)
     }
+
+    /// The account one launch asked for (`account` on pane.split or tab.new: an id, or
+    /// "system" for this computer's login), else the project's as [`Choice::account_for`] has it.
+    pub fn account_with(&self, asked: Option<&str>, space: &str) -> Option<String> {
+        match asked {
+            Some(SYSTEM) => None,
+            Some(id) => Some(id.to_owned()),
+            None => self.account_for(space).map(str::to_owned),
+        }
+    }
 }
 
 /// What an account adds to a terminal that starts under it.
@@ -142,6 +152,15 @@ mod tests {
 
     fn choice(values: Value) -> Choice {
         Choice::read(|key| values.get(key).cloned())
+    }
+
+    #[test]
+    fn an_account_asked_for_one_launch_wins_over_the_projects() {
+        let c = choice(json!({"account.global": "accwork"}));
+        assert_eq!(c.account_with(None, "sp1").as_deref(), Some("accwork"));
+        assert_eq!(c.account_with(Some("accother"), "sp1").as_deref(), Some("accother"));
+        // This computer's own login, even though the project has another.
+        assert_eq!(c.account_with(Some("system"), "sp1"), None);
     }
 
     #[test]
