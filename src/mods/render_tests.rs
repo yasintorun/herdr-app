@@ -642,7 +642,8 @@ fn herdr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     let staged = Staged::new();
     for (props, expected) in [
         (json!({"part":"spaces"}), "Projects"),
-        (json!({"part":"agents"}), "Agents"),
+        (json!({"part":"agents"}), "Runs"),
+        (json!({"menu":"runsort"}), "Memory"),
         (json!({"part":"top"}), "Search"),
         (json!({"part":"foot"}), "Claude account"),
         (json!({"menu":"machines"}), "Manage machines"),

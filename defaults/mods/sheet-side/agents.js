@@ -1,11 +1,11 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, settings, window, layoutOptions, processTree } from "herdr";
+import { agents, terminals, panes, focused, spaces, hc, run, setAgentOrder, layoutOptions, window } from "herdr";
+import { RunScanner, formatCpu, formatRam, openPort, runSort } from "./runs.js";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
+const STATUS_WORDS = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
 const urgency = status => rank[status] ?? 0;
-const sections = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
-export const groupedBySpace = () => shared("agents.sort") === "grouped";
 
 // Keep the same title rules as the shipped Agents list.
 const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
@@ -50,31 +50,6 @@ export function age(ms) {
   return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
 }
 
-function formatRam(bytes) {
-  if (!bytes) return null;
-  const mb = bytes / (1024 * 1024);
-  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
-}
-
-// The scan (processTree) is a native read of the OS process table: tens of
-// milliseconds on its own thread, nothing started. The pace is about how soon
-// a new dev server shows, not about cost.
-const APPS_POLL_MS = 5000;
-const APPS_FIRST_MS = 1500;
-
-// The program actually doing the work (claude.exe under the shell that holds
-// its pane) rather than that shell: what a dev server it starts is a child of.
-// The terminal's own pid for one without a tracked foreground program.
-function rootPid(terminal) {
-  return terminal?.foreground?.pid ?? terminal?.pid ?? null;
-}
-
-// What the app rows show, to tell a scan that changed nothing from one worth a re-render.
-function appsKey(apps) {
-  return [...apps].map(([address, list]) => address + "=" + list.map(app =>
-    [app.pid, app.ports.join("+"), formatRam(app.ramBytes), app.cpuPercent == null ? "" : Math.round(app.cpuPercent)].join(":")).join(",")).join(";");
-}
-
 function appIcon(program, size, t) {
   if (!program?.icon) return null;
   return program.tint
@@ -113,75 +88,61 @@ export class AgentList {
     try { this.changed = JSON.parse(localStorage.getItem("agents.changed") ?? "{}"); }
     catch { this.changed = {}; }
     if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
-    this.apps = new Map(); // agent address -> apps it started, found at the last scan
-    this.appsScanning = false;
-    this.cpuSamples = new Map(); // app pid -> its cpuMs at the last scan, for a CPU% from the delta
+    this.confirming = null; // the run whose stop waits for a second click
+    this.hoveredRun = null;
+    // What each project runs, rescanned every few seconds while the window shows.
+    this.scan = new RunScanner(cx, persist);
 
     if (persist) cx.timer.every(30000, cx => { if (window()?.visible && agents().length) cx.notify(); });
-    // window() is still null while the mod is being constructed, so nothing
-    // here may depend on it: each tick asks instead.
-    if (persist) {
-      cx.timer.after(APPS_FIRST_MS, cx => this.scanAppsOnTick(cx));
-      cx.timer.every(APPS_POLL_MS, cx => this.scanAppsOnTick(cx));
-    }
   }
 
-  // An agent's "apps": the processes under its program that listen on a TCP
-  // port - a dev server it started, say - with what each costs. Only for agents
-  // on this computer: a pid from another machine (or from inside WSL) would
-  // name some unrelated process here. Skips a tick while one is in flight or
-  // the window is hidden, and forgets everything once no agent is tracked.
-  scanAppsOnTick(cx) {
-    if (this.appsScanning || !window()?.visible) return;
-    const here = settings()?.wsl ? new Set() : new Set(spaces().filter(s => !s.machine).map(s => s.id));
-    const live = new Map(terminals().map(t => [t.address, t]));
-    const roots = new Map(); // root pid -> its agent's address
-    for (const a of agents()) {
-      const pid = here.has(a.space) ? rootPid(live.get(a.address)) : null;
-      if (pid) roots.set(pid, a.address);
-    }
-    if (!roots.size) {
-      this.cpuSamples.clear();
-      if (this.apps.size) { this.apps = new Map(); cx.notify(); }
-      return;
-    }
-    this.appsScanning = true;
-    cx.spawn(async (cx) => {
-      let next = this.apps;
-      try {
-        const found = await processTree([...roots.keys()]);
-        const now = Date.now();
-        const samples = new Map();
-        next = new Map();
-        for (const p of found) {
-          if (!p.ports.length) continue;
-          const address = roots.get(p.root);
-          // CPU time only grows for one process: less than last time means the pid changed hands.
-          const prev = this.cpuSamples.get(p.pid);
-          const cpuPercent = prev && now > prev.at && p.cpuMs >= prev.cpuMs ? ((p.cpuMs - prev.cpuMs) / (now - prev.at)) * 100 : null;
-          samples.set(p.pid, { cpuMs: p.cpuMs, at: now });
-          if (!next.has(address)) next.set(address, []);
-          next.get(address).push({ pid: p.pid, name: p.name, ports: p.ports, ramBytes: p.ramBytes, cpuPercent });
-        }
-        this.cpuSamples = samples;
-      } catch {}
-      this.appsScanning = false;
-      const changed = appsKey(next) !== appsKey(this.apps);
-      this.apps = next;
-      if (changed) cx.notify();
-    });
+  // RAM and CPU, right-aligned in fixed columns so rows line up.
+  metrics(t, ramBytes, cpuPercent) {
+    return h_flex().flex_none().items_center().text_size(11).text_color(t.dim)
+      .child(div().w(46).text_right().child(formatRam(ramBytes) ?? ""))
+      .child(div().w(38).text_right().child(formatCpu(cpuPercent) ?? ""));
   }
 
-  appRow(t, address, app) {
-    const ram = formatRam(app.ramBytes);
-    const cpu = app.cpuPercent == null ? null : `${Math.round(app.cpuPercent)}%`;
-    return h_flex().id(`app-${address}-${app.pid}`).h(24).pl(28).pr(8).gap(7).rounded(7).flex_none().items_center()
-      .text_size(11.5).text_color(t.dim).hover(s => s.bg(t.hover))
-      .tooltip(`${app.name} (pid ${app.pid})`)
-      .child(svg("mods/workspace-chrome/server.svg").size(12).flex_none())
-      .child(div().flex_1().min_w(0).truncate().child(`:${app.ports.join(", ")}`))
-      .when(Boolean(ram), el => el.child(div().flex_none().child(ram)))
-      .when(Boolean(cpu), el => el.child(div().flex_none().w(32).text_right().child(cpu)));
+  runRow(t, job) {
+    const confirming = this.confirming === job.key;
+    const hovered = this.hoveredRun === job.key;
+    const stop = (_e, cx) => {
+      cx.stop_propagation();
+      if (!confirming) {
+        this.confirming = job.key;
+        cx.timer.after(4000, cx => { if (this.confirming === job.key) { this.confirming = null; cx.notify(); } });
+      } else {
+        this.confirming = null;
+        this.scan.stop(job, cx);
+      }
+      cx.notify();
+    };
+    const command = (job.command ?? job.name).length > 400 ? `${(job.command ?? job.name).slice(0, 400)}…` : (job.command ?? job.name);
+    const tip = [command, `pid ${job.pid}`, job.detached ? "Not in a Herdr terminal (its tab closed, or it started elsewhere in this project)" : null].filter(Boolean).join("\n");
+    return h_flex().id(`run-${job.key}`).h(26).pl(10).pr(8).gap(7).rounded(7).flex_none().items_center()
+      .text_size(12).hover(s => s.bg(t.hover)).tooltip(tip)
+      .when(Boolean(job.terminal), el => el.cursor_pointer().on_click(() => run("pane.focus", { terminal: job.terminal })))
+      .on_hover((over, cx) => {
+        if (over) this.hoveredRun = job.key;
+        else if (this.hoveredRun === job.key) this.hoveredRun = null;
+        cx.notify();
+      })
+      .child(svg(`mods/workspace-chrome/${job.ports.length ? "server" : "terminal"}.svg`).size(12).flex_none().text_color(t.dim))
+      .child(h_flex().flex_1().min_w(0).gap(5).items_center()
+        .child(div().min_w(0).truncate().text_color(job.detached ? t.muted : t.foreground).child(job.name))
+        .children(job.ports.slice(0, 3).map(port => div().id(`run-port-${job.key}-${port}`).flex_none().px(4).rounded(4)
+          .text_size(10.5).text_color(t.dim).bg(t.hover).cursor_pointer().hover(s => s.text_color(t.foreground))
+          .tooltip(`Open http://localhost:${port}`)
+          .on_click((_e, cx) => { cx.stop_propagation(); openPort(port); })
+          .child(`:${port}`))))
+      .child(this.metrics(t, job.ramBytes, job.cpuPercent))
+      .child(confirming
+        ? div().id(`run-stop-${job.key}`).flex_none().h(18).px(6).rounded(5).text_size(10.5).font_semibold()
+          .bg(t.blocked + "26").text_color(t.blocked).cursor_pointer().tooltip("Click again to end it and what it started")
+          .on_click(stop).child("Stop")
+        : h_flex().id(`run-stop-${job.key}`).w(16).h(18).flex_none().items_center().justify_center().rounded(4)
+          .when(hovered, el => el.text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.blocked))
+            .tooltip(`Stop ${job.name}`).on_click(stop).child(svg("mods/workspace-chrome/x.svg").size(12))));
   }
 
   restorePins(all) {
@@ -276,7 +237,7 @@ export class AgentList {
     if (this.persist) localStorage.setItem("agents.changed", JSON.stringify(this.changed));
   }
 
-  row(t, a, { label, detail }, members, now, byPriority, folded, forced) {
+  row(t, a, { label, detail }, members, now, byPriority, folded, forced, cost) {
     const toggle = (_e, cx) => {
       cx.stop_propagation();
       saveHelperChoices({ ...helperChoices(), [a.address]: !folded });
@@ -291,7 +252,7 @@ export class AgentList {
     return h_flex().id(`agent-${a.address}`).h(30).px(8).gap(7).rounded(7).flex_none().items_center()
       .when(a.focused, el => el.bg(t.selected))
       .hover(s => s.bg(t.hover)).cursor_pointer()
-      .tooltip([a.space_name, detail, machine].filter(Boolean).join(" · "))
+      .tooltip([[a.space_name, detail, machine].filter(Boolean).join(" · "), `${STATUS_WORDS[a.status] ?? "Idle"} for ${duration}`].join("\n"))
       .on_hover((over, cx) => {
         if (over) this.hovered = a.address;
         else if (this.hovered === a.address) this.hovered = null;
@@ -320,8 +281,9 @@ export class AgentList {
             this.togglePin(a, cx);
           })
           .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
-      .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
-      .child(mark(t, a.status, byPriority && !a.pinned));
+      .when(Boolean(cost), el => el.child(this.metrics(t, cost.ramBytes, cost.cpuPercent)))
+      .when(!cost && this.hovered !== a.address, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
+      .child(h_flex().min_w(16).flex_none().justify_center().child(mark(t, a.status, byPriority && !a.pinned)));
   }
 
   subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority) {
@@ -371,61 +333,81 @@ export class AgentList {
     const now = Date.now();
     this.track(list, now);
     const top = list.filter(a => rail || a.pinned || !nested.has(a.address)).map(a => ({ agent: a, state: status(a) }));
-    const byPriority = !groupedBySpace();
-    if (byPriority) top.sort((a, b) => urgency(b.state) - urgency(a.state)
-      || this.changed[b.agent.address].at - this.changed[a.agent.address].at
-      || b.agent.seq - a.agent.seq);
-    const pinned = top.filter(item => item.agent.pinned);
-    const rest = top.filter(item => !item.agent.pinned);
-
-    const ordered = [...pinned, ...rest];
-    setAgentOrder(ordered.map(({ agent }) => agent.address));
-    // A fixed cell centered in the rail: the rail is wider where window buttons sit above it.
-    if (rail) return ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
-      .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
-      .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))
-      .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
-      .child(mark(t, a.status, true))));
-
-    const titles = labelsFor(ordered.map(({ agent }) => agent));
-    const shown = focused()?.agent;
-    const groups = pinned.length ? [{ id: "pinned", label: "Pinned", members: pinned }] : [];
-    for (const item of rest) {
-      const { agent, state } = item;
-      const section = state ?? "idle";
-      const id = byPriority ? `status-${section}` : `space-${agent.space}`;
-      if (groups.at(-1)?.id === id) groups.at(-1).members.push(item);
-      else groups.push({ id, label: byPriority ? sections[section] : agent.space_name, members: [item], state: byPriority ? section : null });
+    // The rail shows agents only, most urgent first.
+    if (rail) {
+      top.sort((a, b) => urgency(b.state) - urgency(a.state)
+        || this.changed[b.agent.address].at - this.changed[a.agent.address].at
+        || b.agent.seq - a.agent.seq);
+      const ordered = [...top.filter(item => item.agent.pinned), ...top.filter(item => !item.agent.pinned)];
+      setAgentOrder(ordered.map(({ agent }) => agent.address));
+      // A fixed cell centered in the rail: the rail is wider where window buttons sit above it.
+      return ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
+        .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+        .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))
+        .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
+        .child(mark(t, a.status, true))));
     }
-    return groups.flatMap(({ id, label, members, state }) => {
-      const idle = state === "idle";
-      const open = idle ? this.idleOpen : !this.folded.has(id);
-      const top = members.reduce((top, { agent }) => urgency(agent.status) > urgency(top) ? agent.status : top, null);
-      const header = h_flex().id(`agent-section-${id}`).mt(4).h(26).px(8).gap(7).flex_none().items_center().text_size(11.5)
-        .text_color(idle ? t.muted : t[state] ?? t.dim).child(div().font_medium().truncate().child(label))
-        .when(byPriority || !open, el => el.child(div().text_color(t.dim).child(String(members.length))))
-        .rounded(7).hover(s => s.bg(t.hover)).cursor_pointer()
+
+    // Runs: each project with its agents and what runs in it, ordered by memory, CPU or name.
+    const sort = runSort();
+    const titles = labelsFor(top.map(({ agent }) => agent));
+    const costOf = item => item.run ?? this.scan.agentCost.get(item.agent.address) ?? null;
+    const nameOf = item => item.run ? item.run.name : titles.get(item.agent.address)?.label ?? "";
+    const metric = item => sort === "cpu" ? costOf(item)?.cpuPercent ?? 0 : costOf(item)?.ramBytes ?? 0;
+    const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
+    const compare = (a, b) => sort === "name" ? byName(nameOf(a), nameOf(b)) : metric(b) - metric(a) || byName(nameOf(a), nameOf(b));
+    const pinned = top.filter(item => item.agent.pinned).sort(compare);
+    const names = new Map(spaces().map(s => [s.id, s.name]));
+    const projects = new Map();
+    const project = id => {
+      if (!projects.has(id)) projects.set(id, { id, label: names.get(id) ?? "Elsewhere", items: [] });
+      return projects.get(id);
+    };
+    for (const item of top) if (!item.agent.pinned) project(item.agent.space).items.push(item);
+    for (const job of this.scan.runs) if (names.has(job.space)) project(job.space).items.push({ run: job });
+    const total = items => items.reduce((sum, item) => ({
+      ramBytes: sum.ramBytes + (costOf(item)?.ramBytes ?? 0),
+      cpuPercent: costOf(item)?.cpuPercent == null ? sum.cpuPercent : (sum.cpuPercent ?? 0) + costOf(item).cpuPercent,
+    }), { ramBytes: 0, cpuPercent: null });
+    const groups = [...projects.values()];
+    for (const group of groups) {
+      group.items.sort(compare);
+      group.cost = total(group.items);
+    }
+    groups.sort((a, b) => sort === "name" ? byName(a.label, b.label)
+      : (sort === "cpu" ? (b.cost.cpuPercent ?? 0) - (a.cost.cpuPercent ?? 0) : b.cost.ramBytes - a.cost.ramBytes) || byName(a.label, b.label));
+    if (pinned.length) groups.unshift({ id: "pinned", label: "Pinned", items: pinned, cost: total(pinned) });
+    setAgentOrder(groups.flatMap(group => group.items.filter(item => item.agent).map(item => item.agent.address)));
+
+    const shown = focused()?.agent;
+    const choices = helperChoices();
+    return groups.flatMap(({ id, label, items, cost }) => {
+      const open = !this.folded.has(id);
+      const urgent = items.reduce((top, item) => item.agent && urgency(item.agent.status) > urgency(top) ? item.agent.status : top, null);
+      const header = h_flex().id(`run-project-${id}`).mt(4).h(26).px(8).gap(7).flex_none().items_center().text_size(11.5)
+        .text_color(t.dim).rounded(7).hover(s => s.bg(t.hover)).cursor_pointer()
         .on_click((_e, cx) => {
-          if (idle) {
-            this.idleOpen = !open;
-            if (this.persist) localStorage.setItem("idle.open", String(this.idleOpen));
-          } else if (open) this.folded.add(id);
+          if (open) this.folded.add(id);
           else this.folded.delete(id);
           cx.notify();
         })
-        .child(div().flex_1())
-        .when(!open && !byPriority && top && top !== "idle", el => el.child(mark(t, top, true)))
-        .when(!open || idle, el => el.child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(13).text_color(t.dim)));
-      const choices = helperChoices();
-      return [header, ...(open ? members.flatMap(({ agent: a }) => {
+        .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none())
+        .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.muted).child(label))
+        .when(!open, el => el.child(div().flex_none().child(String(items.length))))
+        .when(!open && urgent && urgent !== "idle", el => el.child(mark(t, urgent, true)))
+        .child(this.metrics(t, cost.ramBytes, cost.cpuPercent))
+        .child(div().w(16).flex_none());
+      if (!open) return [header];
+      return [header, ...items.flatMap(item => {
+        if (item.run) return [this.runRow(t, item.run)];
+        const a = item.agent;
         const kids = helpers.get(a.address);
         const forced = kids.some(k => k.status === "blocked");
         // Until the person chooses, the layout's option decides; a helper that needs you always shows.
         const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
-        return [this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced),
-          ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority))),
-          ...(this.apps.get(a.address) ?? []).map(app => this.appRow(t, a.address, app))];
-      }) : [])];
+        return [this.row(t, a, titles.get(a.address), kids, now, id === "pinned", folded, forced, costOf(item) ?? { ramBytes: 0, cpuPercent: null }),
+          ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, false)))];
+      })];
     });
   }
 }

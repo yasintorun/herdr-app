@@ -3,6 +3,7 @@ import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { closeOverlay, exec, keys, machines, openOverlay, panes, pickFolder, props, run, setShared, shared, spaces, window } from "herdr";
 import { assignableAccounts, groupAccount, setGroupAccount } from "./accounts.js";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
+import { RUN_SORTS, RUN_SORT_KEY, runSort } from "./runs.js";
 
 // Same keys the sidebar (./spaces.js) uses for its nested project groups: a
 // tiny shared tree, no core/protocol involvement.
@@ -73,7 +74,7 @@ export class SidebarMenu {
     this.colors = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
-    if (options.menu === "create" || options.menu === "group") return;
+    if (options.menu === "create" || options.menu === "group" || options.menu === "runsort") return;
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
@@ -200,6 +201,13 @@ export class SidebarMenu {
     ];
   }
 
+  // How the Runs list orders projects and what each runs.
+  runSortItems() {
+    const on = runSort();
+    const pick = (id) => () => { setShared(RUN_SORT_KEY, id); closeOverlay(props().overlay); };
+    return Object.entries(RUN_SORTS).map(([id, { label, icon }]) => ({ label, icon, checked: on === id, action: pick(id) }));
+  }
+
   chooseColor(token) {
     const id = this.options.space;
     if (spaces().some(s => s.id === id)) setShared("space.colors", { ...(shared("space.colors") ?? {}), [id]: token });
@@ -210,6 +218,7 @@ export class SidebarMenu {
     const menu = this.options.menu === "space" ? this.spaceItems()
       : this.options.menu === "group" ? this.groupItems()
       : this.options.menu === "create" ? this.createItems()
+      : this.options.menu === "runsort" ? this.runSortItems()
       : this.machines();
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)

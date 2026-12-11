@@ -1,7 +1,8 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
-import { AgentList, groupedBySpace } from "./agents.js";
+import { AgentList } from "./agents.js";
+import { RUN_SORTS, runSort } from "./runs.js";
 import { AccountsFoot, AccountsPanel, SignInBar, describe, fullestLimit, globalAccount, limitBar, openAccounts, shortTitle } from "./accounts.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
@@ -58,13 +59,14 @@ export default class SheetSide extends View {
     return h_flex().size_full().pt(11).pl(10).pr(8).gap(3).items_center().child(this.search(t, mac, width)).child(toggle);
   }
 
-  // "Agents 12": the window has no status row to count them. Grouped by space, no
-  // "Needs you" group says how many need you, so the heading does.
+  // "Runs 12": agents and what the projects run. Grouped by project, no "Needs you"
+  // group says how many need you, so the heading does.
   agentsTitle(t) {
     const list = agents();
-    const needs = groupedBySpace() ? list.filter(a => a.status === "blocked").length : 0;
-    return h_flex().gap(6).items_center().child("Agents")
-      .when(list.length > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(list.length))))
+    const count = list.length + (this.agents?.scan.runs.length ?? 0);
+    const needs = list.filter(a => a.status === "blocked").length;
+    return h_flex().gap(6).items_center().child("Runs")
+      .when(count > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(count))))
       .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`${needs} ${needs === 1 ? "needs" : "need"} you`)));
   }
 
@@ -143,15 +145,14 @@ export default class SheetSide extends View {
   }
 
   agentList(t, narrow) {
-    const grouped = groupedBySpace();
-    const sort = this.button(t, "sheet-agent-sort", grouped ? "layers" : "clock",
-      `Sort agents: ${grouped ? "Grouped by project" : "Priority"}`,
-      () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
+    const order = RUN_SORTS[runSort()];
+    const sort = this.button(t, "sheet-agent-sort", order.icon, `Sort by ${order.label.toLowerCase()}`,
+      () => openOverlay({ mod: "sheet-side", kind: "popup", width: 180, height: 110, props: { menu: "runsort" } }));
     return v_flex().size_full().min_h(0).text_size(13)
       .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6).child(sort)))
-      .when(!narrow && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
-        .tooltip("Older versions and agents inside tmux may not report it.")
-        .child("Agents show up here once they report their status.")))
+      .when(!narrow && agents().length === 0 && !this.agents.scan.runs.length, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
+        .tooltip("Agents that report their status, and dev servers, renders and other commands your projects run, with what each uses. Agents inside tmux may not report it.")
+        .child("Nothing running. Agents, servers and long commands show up here.")))
       .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8)
         .overflow_y_scrollbar().mode("hover").children(this.agents.rows(t, narrow)))
       .when(narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
