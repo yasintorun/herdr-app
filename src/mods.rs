@@ -1587,6 +1587,39 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 Ok(HostValue::Number(stopped as f64))
             })
         })
+        .async_function("runAsAccount", |a| {
+            let account = a.string(0)?.to_owned();
+            let argv: Vec<String> = match a.get(1).map(from_host) {
+                Some(Value::Array(items)) if !items.is_empty() && items.iter().all(Value::is_string) => {
+                    items.iter().filter_map(Value::as_str).map(str::to_owned).collect()
+                }
+                _ => return Err(HostError::new("runAsAccount(account, argv) takes the program and its arguments as strings")),
+            };
+            let options = a.get(2).map(from_host).unwrap_or(Value::Null);
+            let cwd = options.get("cwd").and_then(Value::as_str).map(str::to_owned);
+            let mut labels = options.get("labels").filter(|l| l.is_object()).cloned().unwrap_or_else(|| json!({}));
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let started = (|| {
+                    // An account's login and token exist on this computer only.
+                    if crate::wsl::active().is_some() {
+                        return Err("an account can only run on this computer, not inside WSL".to_owned());
+                    }
+                    let under = crate::accounts::launch(&app_dir(), Some(&account), true, account_secret);
+                    if let Some(problem) = under.problem {
+                        return Err(problem);
+                    }
+                    labels[crate::accounts::LABEL] = account.as_str().into();
+                    let core = crate::hc::Core::connect().map_err(|e| format!("{e:#}"))?;
+                    core.run(argv, cwd, labels, &under.env, None, Some((160, 48)), Value::Null).map_err(|e| format!("{e:#}"))
+                })();
+                let _ = tx.send_blocking(started);
+            });
+            Ok(async move {
+                let address = rx.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
+                Ok(HostValue::from(address))
+            })
+        })
         .function("fonts", |_| Ok(to_host(&json!(*FONTS.lock().unwrap()))))
         .function("updates", |_| Ok(to_host(&crate::update::status())))
         .function("presentUpdateNotes", |a| {

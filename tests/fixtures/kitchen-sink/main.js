@@ -138,7 +138,7 @@ import {
   accountSecretDelete,
   processTree,
   processScan,
-  processStop,
+  processStop, runAsAccount,
   settings,
   keys,
   openOverlay,
@@ -503,6 +503,7 @@ export default class KitchenSink extends View {
       await processTree([1]);
       await processScan({ roots: [1], known: [{ pid: 2, started: 3 }], folders: ["/ks"], names: ["ffmpeg"] });
       await processStop(2, 3);
+    await runAsAccount("acc1", ["claude"], { cwd: "/ks", labels: { "herdr.probe": "1" } });
       await nextCommand();
       await localStorage.flush();
       this.events.push("async-done");

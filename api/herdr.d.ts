@@ -96,6 +96,12 @@ export function processScan(request: ProcessScanRequest): Promise<{ cpus: number
  *  process since is left alone. Resolves to how many ended; rejects when the process itself
  *  could not be ended (it already had, say, or it runs elevated). */
 export function processStop(pid: number, started: number): Promise<number>;
+/** Starts a program in a new terminal on this computer's core, with no pane, under a Claude
+ *  account from `account.list`: its token or login folder is handed to the program here and
+ *  never reaches the mod. Resolves to the terminal's address; drive it with
+ *  `hc(["send" | "keys" | "read", address, ...])` and end it with `hc(["kill", address])`.
+ *  Rejects when the account has no stored login or token. */
+export function runAsAccount(account: string, argv: string[], options?: { cwd?: string; labels?: Record<string, string> }): Promise<string>;
 /** True while `herdr-app check` loads this mod: `init()` runs for real there
  *  (exec and writeTextFile included), so guard process side effects. */
 export function checking(): boolean;
