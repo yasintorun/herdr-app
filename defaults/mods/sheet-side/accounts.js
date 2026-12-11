@@ -959,12 +959,28 @@ export function claudeInPane(pane) {
   return { pane, tab: info.tab, terminal, program, account: terminal.labels?.["herdr.account"] || SYSTEM };
 }
 
+// The conversation a running Claude process has open, from the file Claude Code keeps for it:
+// in the account's own folder when it started with a login account, else in ~/.claude.
+// Null until the conversation is saved (its first message): there is nothing to resume yet.
+export async function claudeSessionId(terminal, pid) {
+  const account = terminal?.labels?.["herdr.account"];
+  const folders = [...(account && account !== SYSTEM ? [accountFolder(account)] : []), `${slash(home())}/.claude`];
+  for (const folder of folders) {
+    const session = await readJson(`${folder}/sessions/${pid}.json`);
+    const id = session?.sessionId;
+    if (typeof id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) continue;
+    // Claude Code names a project's folder after its path, every other character a dash.
+    const project = String(session.cwd ?? "").replace(/[^A-Za-z0-9]/g, "-");
+    try { return project && await exists(`${folder}/projects/${project}/${id}.jsonl`) ? id : null; } catch { return null; }
+  }
+  return null;
+}
+
 async function continueAs({ pane, account }, foot) {
   const found = claudeInPane(pane);
   if (!found) throw new Error("No Claude session runs in that pane any more.");
-  const session = await readJson(`${slash(home())}/.claude/sessions/${found.program.pid}.json`);
-  const id = session?.sessionId;
-  if (typeof id !== "string" || !/^[0-9a-f-]{36}$/i.test(id)) throw new Error("Claude hasn't saved this session yet: send it a message first.");
+  const id = await claudeSessionId(found.terminal, found.program.pid);
+  if (!id) throw new Error("Claude hasn't saved this session yet: send it a message first.");
   const agent = ["claude", ...keptFlags(found.program.argv ?? []), "--resume", id];
   foot.continuing = { pane, tab: found.tab, before: new Set(panes().map((p) => p.pane)), until: Date.now() + 8000, account };
   // Beside the old pane first, so the tab never empties; the old one closes once the new one shows.
