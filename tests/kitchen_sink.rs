@@ -375,6 +375,8 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("accountSecretGet", Value::Null),
         ("accountSecretDelete", Value::Null),
         ("processTree", json!([])),
+        ("processScan", json!({ "cpus": 1, "processes": [] })),
+        ("processStop", json!(0)),
         ("nextCommand", json!("focus")),
     ];
     for (name, reply) in async_replies {

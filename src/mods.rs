@@ -1152,6 +1152,20 @@ pub fn from_host(v: &HostValue) -> Value {
 
 pub const DECLARATIONS: &str = include_str!("../defaults/herdr.d.ts");
 
+/// What processScan's request asks herdr-procs for; anything malformed is left out.
+fn process_ask(request: &Value) -> herdr_procs::Ask {
+    let pid = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok());
+    let texts = |key: &str| request[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    herdr_procs::Ask {
+        roots: request["roots"].as_array().into_iter().flatten().filter_map(pid).collect(),
+        known: request["known"].as_array().into_iter().flatten()
+            .filter_map(|k| Some((pid(&k["pid"])?, k["started"].as_u64()?)))
+            .collect(),
+        folders: texts("folders"),
+        names: texts("names"),
+    }
+}
+
 fn strings(v: Option<&HostValue>) -> Vec<String> {
     v.and_then(HostValue::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()).unwrap_or_default()
 }
@@ -1540,6 +1554,37 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                     "root": p.root, "pid": p.pid, "parent": p.parent, "name": p.name,
                     "ramBytes": p.ram_bytes, "cpuMs": p.cpu_ms, "ports": p.ports,
                 })).collect())))
+            })
+        })
+        // processTree's wider form: also processes found before and ones working in given
+        // folders, each with its start time and command line (herdr-procs).
+        .async_function("processScan", |a| {
+            let ask = process_ask(&a.get(0).map(from_host).unwrap_or(Value::Null));
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || { let _ = tx.send_blocking(herdr_procs::scan(&ask)); });
+            Ok(async move {
+                let found = rx.recv().await.map_err(|e| HostError::new(e.to_string()))?;
+                Ok(to_host(&json!({
+                    "cpus": found.cpus,
+                    "processes": found.procs.iter().map(|p| json!({
+                        "root": p.root, "pid": p.pid, "parent": p.parent, "name": p.name, "started": p.started,
+                        "ramBytes": p.ram_bytes, "cpuMs": p.cpu_ms, "ports": p.ports, "command": p.command, "folder": p.folder,
+                    })).collect::<Vec<_>>(),
+                })))
+            })
+        })
+        .async_function("processStop", |a| {
+            let number = |i: usize| match a.get(i) {
+                Some(HostValue::Number(n)) if n.fract() == 0.0 && *n >= 0.0 && *n < 9e15 => Ok(*n as u64),
+                _ => Err(HostError::new("processStop(pid, started) takes two whole numbers, as processScan gives them")),
+            };
+            let pid = u32::try_from(number(0)?).map_err(|_| HostError::new("no such pid"))?;
+            let started = number(1)?;
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || { let _ = tx.send_blocking(herdr_procs::stop(pid, started)); });
+            Ok(async move {
+                let stopped = rx.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
+                Ok(HostValue::Number(stopped as f64))
             })
         })
         .function("fonts", |_| Ok(to_host(&json!(*FONTS.lock().unwrap()))))
@@ -1941,6 +1986,22 @@ fn picked_files(paths: Option<Vec<PathBuf>>) -> herdr_shell::HostResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_scan_request_keeps_only_what_it_can_use() {
+        let ask = process_ask(&json!({
+            "roots": [12, -1, 1.5, "8", 4294967296u64, 40],
+            "known": [{ "pid": 8, "started": 1796972878346u64 }, { "pid": 9 }, { "started": 3 }, 7],
+            "folders": ["C:\\Github\\me\\apps\\anykitap", 3, null],
+            "names": ["ffmpeg", {}],
+        }));
+        assert_eq!(ask.roots, vec![12, 40]);
+        assert_eq!(ask.known, vec![(8, 1796972878346)]);
+        assert_eq!(ask.folders, vec!["C:\\Github\\me\\apps\\anykitap".to_owned()]);
+        assert_eq!(ask.names, vec!["ffmpeg".to_owned()]);
+        let nothing = process_ask(&Value::Null);
+        assert!(nothing.roots.is_empty() && nothing.known.is_empty() && nothing.folders.is_empty() && nothing.names.is_empty());
+    }
 
     // The platform keychain (e.g. Windows Credential Manager) caps a single
     // entry around 2560 UTF-16 chars - well under a claude setup-token's

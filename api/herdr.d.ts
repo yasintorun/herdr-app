@@ -61,6 +61,41 @@ export interface ProcessInfo {
  *  Read straight from the OS in tens of milliseconds without starting a process, so a timer
  *  may repeat it every few seconds. Windows only so far: an empty list elsewhere. */
 export function processTree(roots: number[]): Promise<ProcessInfo[]>;
+/** One process processScan() found. */
+export interface ScannedProcess extends ProcessInfo {
+  /** The pid it was reached from: a root, a `known` process, or (found by `folders`) itself. */
+  root: number;
+  /** When it started, in milliseconds since 1970. With the pid, it tells this process from a
+   *  later one given the same pid: processStop() and `known` take both. */
+  started: number;
+  /** Its command line, or null when the process doesn't let it be read (an elevated one, say). */
+  command: string | null;
+  /** Found by `folders`, it and what runs under it: the index of the folder it works in. */
+  folder: number | null;
+}
+/** What processScan() looks for. Each process is listed once, under the first thing that found it. */
+export interface ProcessScanRequest {
+  /** Every process under each of these pids (a terminal's `pid` from terminals(), say). */
+  roots?: number[];
+  /** Processes seen before: each is found again, with what runs under it, while it runs, even
+   *  after nothing ties it to a root any more (its terminal closed, its parent exited). */
+  known?: { pid: number; started: number }[];
+  /** A process found by nothing else is found, with what runs under it, when it listens on a TCP
+   *  port or is named in `names`, and its working folder lies in one of these (the longest). */
+  folders?: string[];
+  /** Executable names, without ".exe", in any case: "ffmpeg", say. */
+  names?: string[];
+}
+/** processTree() and more: processes found before and ones working in given folders, each with its
+ *  start time and command line, and `cpus` (logical processors) to turn CPU time into a share of
+ *  the machine. A command line is read once per process; a scan stays in the tens of milliseconds.
+ *  Windows only so far: nothing elsewhere. */
+export function processScan(request: ProcessScanRequest): Promise<{ cpus: number; processes: ScannedProcess[] }>;
+/** Ends a process and everything running under it (the process first, so it can't start them
+ *  again), as processScan() gave its pid and start time: a pid Windows has given to another
+ *  process since is left alone. Resolves to how many ended; rejects when the process itself
+ *  could not be ended (it already had, say, or it runs elevated). */
+export function processStop(pid: number, started: number): Promise<number>;
 /** True while `herdr-app check` loads this mod: `init()` runs for real there
  *  (exec and writeTextFile included), so guard process side effects. */
 export function checking(): boolean;

@@ -240,6 +240,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
         module = module.async_function(name, |_| Ok(async { Ok(HostValue::Null) }));
     }
     module = module.async_function("processTree", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
+    module = module.async_function("processScan", |_| Ok(async { Ok(to_host(&json!({ "cpus": 1, "processes": [] }))) }));
+    module = module.async_function("processStop", |_| Ok(async { Ok(HostValue::Number(0.0)) }));
     module = module.async_function("nextCommand", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     for name in ["exec", "hc", "readTextFile", "writeTextFile", "sendFeedback"] {
